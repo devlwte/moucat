@@ -173,12 +173,58 @@ pub fn oval(q: V2, c: V2, rx: f32, ry: f32) -> f32 {
     if slope < 1e-4 { -rx.min(ry) } else { k * (k - 1.) / slope }
 }
 
+/// Un regalo sin su caja; `q`: desde su centro.
+pub fn trinket(ink: &mut Ink, item: usize, [x, y]: V2, cov: &dyn Fn(f32) -> f32) {
+    let shade = |c: Rgb, k: f32| c.map(|v| v * k);
+    match item {
+        0 => {
+            let fins = Cap { a: [-7., 0.], ra: 0.8, b: [-12., -4.], rb: 1.8 }.dist([x, y]).min(Cap { a: [-7., 0.], ra: 0.8, b: [-12., 4.], rb: 1.8 }.dist([x, y]));
+            let d = oval([x, y], [1., 0.], 10., 5.5).min(fins);
+            ink.over(WHITE, cov(d - 2.));
+            ink.over(SKY, cov(d));
+            ink.over(shade(SKY, 0.6), cov(((x - 2.5).abs() - 0.7).max(y.abs() - 3.6)));
+            ink.over(DARK, cov((x - 6.5).hypot(y + 1.2) - 1.2));
+        }
+        1 => {
+            let d = x.hypot(y) - 9.;
+            ink.over(WHITE, cov(d - 2.));
+            ink.over(PINK, cov(d));
+            for i in 0..3 {
+                ink.over(shade(PINK, 0.72), cov((((x + 11.).hypot(y + 3.) - 8. - 3.4 * i as f32).abs() - 0.6).max(d + 0.8)));
+                ink.over(ACCENT, cov((((x - 3.).hypot(y - 11.) - 7. - 3.4 * i as f32).abs() - 0.6).max(d + 0.8)));
+            }
+        }
+        2 => {
+            let stem = Cap { a: [0., 8.], ra: 1.1, b: [0., -4.], rb: 1.1 }.dist([x, y]).min(oval([x, y], [4.5, 3.5], 4.2, 1.9));
+            let petals = (0..5).fold(1e3f32, |d, i| {
+                let (s, c) = (i as f32 * TAU / 5. - TAU / 4.).sin_cos();
+                d.min((x - 5.2 * c).hypot(y + 5. - 5.2 * s) - 3.8)
+            });
+            ink.over(WHITE, cov(stem.min(petals) - 2.));
+            ink.over(LEAF, cov(stem));
+            ink.over(ACCENT, cov(petals));
+            ink.over(CREAM, cov(x.hypot(y + 5.) - 3.));
+        }
+        _ => {
+            let tail = Cap { a: [-8., 5.], ra: 0.9, b: [-14., 1.], rb: 0.7 }.dist([x, y]);
+            let ear = (x - 3.).hypot(y + 3.5) - 3.6;
+            let d = oval([x, y], [0., 2.], 10.5, 6.5).min(ear);
+            ink.over(WHITE, cov(d.min(tail) - 2.));
+            ink.over(PINK, cov(tail));
+            ink.over(FELT, cov(d));
+            ink.over(PINK, cov(ear + 1.4));
+            ink.over(DARK, cov((x - 7.).hypot(y - 0.6) - 1.));
+            ink.over(PINK, cov((x - 10.2).hypot(y - 2.4) - 1.2));
+        }
+    }
+}
+
 fn render(kind: Kind, n: usize, state: State) -> Vec<u32> {
     let state = match state {
         State::House(v) => return house::body(n, &v),
         State::Roof(d, names) => return house::roof(n, &d, &names),
         State::Shelf(v) => return house::shelf(n, &v),
-        State::Loose(p, v) => return house::single(n, p, v.pets, true),
+        State::Loose(p, v) => return house::single(n, p, &v, true),
         State::Count(c) if kind == Fish => return house::swim(n, c),
         State::Count(_) if kind == Front => return house::front(n),
         State::Count(c) => c,
@@ -254,50 +300,7 @@ fn render(kind: Kind, n: usize, state: State) -> Vec<u32> {
                 } else {
                     ink.over(shade(LILAC, 0.45), cov(oval(q, [51., 45.], 12.5, 3.)));
                 }
-                if stage == 1 {
-                    let (x, y) = (q[0] - 18., q[1] - 56.);
-                    match item {
-                        0 => {
-                            let fins = Cap { a: [-7., 0.], ra: 0.8, b: [-12., -4.], rb: 1.8 }.dist([x, y]).min(Cap { a: [-7., 0.], ra: 0.8, b: [-12., 4.], rb: 1.8 }.dist([x, y]));
-                            let d = oval([x, y], [1., 0.], 10., 5.5).min(fins);
-                            ink.over(WHITE, cov(d - 2.));
-                            ink.over(SKY, cov(d));
-                            ink.over(shade(SKY, 0.6), cov(((x - 2.5).abs() - 0.7).max(y.abs() - 3.6)));
-                            ink.over(DARK, cov((x - 6.5).hypot(y + 1.2) - 1.2));
-                        }
-                        1 => {
-                            let d = x.hypot(y) - 9.;
-                            ink.over(WHITE, cov(d - 2.));
-                            ink.over(PINK, cov(d));
-                            for i in 0..3 {
-                                ink.over(shade(PINK, 0.72), cov((((x + 11.).hypot(y + 3.) - 8. - 3.4 * i as f32).abs() - 0.6).max(d + 0.8)));
-                                ink.over(ACCENT, cov((((x - 3.).hypot(y - 11.) - 7. - 3.4 * i as f32).abs() - 0.6).max(d + 0.8)));
-                            }
-                        }
-                        2 => {
-                            let stem = Cap { a: [0., 8.], ra: 1.1, b: [0., -4.], rb: 1.1 }.dist([x, y]).min(oval([x, y], [4.5, 3.5], 4.2, 1.9));
-                            let petals = (0..5).fold(1e3f32, |d, i| {
-                                let (s, c) = (i as f32 * TAU / 5. - TAU / 4.).sin_cos();
-                                d.min((x - 5.2 * c).hypot(y + 5. - 5.2 * s) - 3.8)
-                            });
-                            ink.over(WHITE, cov(stem.min(petals) - 2.));
-                            ink.over(LEAF, cov(stem));
-                            ink.over(ACCENT, cov(petals));
-                            ink.over(CREAM, cov(x.hypot(y + 5.) - 3.));
-                        }
-                        _ => {
-                            let tail = Cap { a: [-8., 5.], ra: 0.9, b: [-14., 1.], rb: 0.7 }.dist([x, y]);
-                            let ear = (x - 3.).hypot(y + 3.5) - 3.6;
-                            let d = oval([x, y], [0., 2.], 10.5, 6.5).min(ear);
-                            ink.over(WHITE, cov(d.min(tail) - 2.));
-                            ink.over(PINK, cov(tail));
-                            ink.over(FELT, cov(d));
-                            ink.over(PINK, cov(ear + 1.4));
-                            ink.over(DARK, cov((x - 7.).hypot(y - 0.6) - 1.));
-                            ink.over(PINK, cov((x - 10.2).hypot(y - 2.4) - 1.2));
-                        }
-                    }
-                }
+                if stage == 1 { trinket(&mut ink, item as usize, [q[0] - 18., q[1] - 56.], &cov) }
             }
             Yarn => {
                 let (x, y) = (q[0] - 16., q[1] - 16.);

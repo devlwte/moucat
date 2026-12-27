@@ -1,5 +1,5 @@
 //! Mundo local: los equipos de la red que comparten un código. Cada uno tiene su gato, y los gatos se visitan.
-use crate::{brain::{Edge, PRESENTS}, settings::{self, DOOR_ANY, DOOR_NONE, IN, KEEP_OUT, Name, OUT, Pet}};
+use crate::{brain::Edge, settings::{self, Note, DOOR_ANY, DOOR_NONE, IN, KEEP_OUT, Name, OUT, Pet}};
 use std::{ffi::c_void, mem::size_of, net::{Ipv4Addr, SocketAddr, UdpSocket}, path::Path, ptr::{null, null_mut}, slice, sync::{Arc, Mutex, MutexGuard, atomic::{AtomicBool, Ordering::Relaxed}}, thread::JoinHandle, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 use windows_sys::Win32::{Foundation::{HWND, LocalFree}, NetworkManagement::IpHelper::*, Security::Cryptography::*, UI::WindowsAndMessaging::PostMessageW};
 
@@ -19,24 +19,31 @@ const PEERS: usize = 32;
 const PLAYS: usize = 12;
 
 /// Cambia si los mensajes dejan de entenderse con versiones anteriores.
-const PROTOCOL: &str = "3";
+const PROTOCOL: &str = "4";
+
+/// Un gato: su dueño y cuál de los dos es.
+pub type Who = (u64, usize);
 
 #[derive(Debug, PartialEq)]
 pub enum Event {
-    /// El gato propio entra por ese lado: volvió, no lo recibieron o se perdió de visita.
-    Enter(Edge, f32),
-    /// Viene de visita el gato de ese equipo; `bool`: es de los que crecen.
-    Arrive(u64, Edge, f32, Pet, bool),
+    /// Ese gato propio entra por ese lado: volvió, no lo recibieron o se perdió de visita.
+    Enter(usize, Edge, f32),
+    /// Viene de visita ese gato; `bool`: es de los que crecen.
+    Arrive(Who, Edge, f32, Pet, bool),
     /// Esa visita ya no está aquí.
-    Gone(u64),
+    Gone(Who),
     /// Su dueño le cambió el aspecto, el nombre o la edad a esa visita.
-    Dress(u64, Pet, bool),
+    Dress(Who, Pet, bool),
     /// Su dueño llama a esa visita.
-    Call(u64),
-    /// El gato propio jugó tantas veces más con el de quien lo recibe.
+    Call(Who),
+    /// Uno de los gatos propios jugó tantas veces más con el de quien lo recibe.
     Played(u64, usize),
     /// Llegó el regalo `n` de esa persona. Se repite hasta contestar con `Lan::got`.
     Gift(u64, u64, usize),
+    /// Esa visita trae la nota `n`. Se repite hasta contestar con `Lan::read`.
+    Note(Who, u64, Note),
+    /// La nota `n` ya se lee en la pantalla de esa persona.
+    Read(u64, u64),
     /// Contestó por el regalo `n`; `false`: no los quiere.
     Settled(u64, u64, bool),
     /// Alguien nuevo quiere poder entrar.
@@ -57,15 +64,15 @@ pub struct Seen {
 pub struct Status {
     pub me: u64,
     pub online: Vec<Seen>,
-    /// Equipo que está visitando el gato propio.
-    pub cat: Option<u64>,
+    /// Equipo que está visitando cada gato propio.
+    pub cats: [Option<u64>; 2],
     /// Dueños de los gatos que están aquí de visita.
     pub guests: Vec<u64>,
     /// Windows no deja usar la red.
     pub blocked: bool,
 }
 
-static STATUS: Mutex<Status> = Mutex::new(Status { me: 0, online: vec![], cat: None, guests: vec![], blocked: false });
+static STATUS: Mutex<Status> = Mutex::new(Status { me: 0, online: vec![], cats: [None; 2], guests: vec![], blocked: false });
 
 pub fn status() -> Status { STATUS.lock().unwrap().clone() }
 
@@ -79,12 +86,12 @@ struct Peer {
     open: bool,
 }
 
-/// Dónde está el gato propio. Cada viaje lleva un número que siempre sube.
-#[derive(Clone, PartialEq)]
+/// Dónde está un gato propio. Cada viaje lleva un número que siempre sube.
+#[derive(Clone, PartialEq, Debug)]
 enum Place { Home, Going { host: u64, trip: u64, edge: Edge, at: f32, text: String, since: f64, sent: f64 }, Away { host: u64, trip: u64, games: usize } }
 
 struct Guest {
-    owner: u64,
+    who: Who,
     trip: u64,
     /// Veces que ha jugado aquí con el gato de la casa.
     games: usize,
@@ -101,15 +108,15 @@ fn describe(pet: &Pet, grow: bool) -> String { format!("crecer={}\n{}", grow as 
 struct Club {
     me: u64,
     set: settings::Lan,
-    /// El gato propio, y si es de los que crecen.
-    pet: (Pet, bool),
+    /// Los gatos propios, y si son de los que crecen.
+    pet: ([Pet; 2], bool),
     peers: Vec<Peer>,
     /// Se puede recibir visitas: ni en pausa ni a pantalla completa.
     open: bool,
-    place: Place,
+    places: [Place; 2],
     trip: u64,
-    /// A quién le pidieron visitar.
-    goal: Option<u64>,
+    /// A quién le pidieron visitar, y a qué gato.
+    goal: Option<Who>,
     guests: Vec<Guest>,
     /// Por quiénes ya se preguntó.
     asked: Vec<u64>,
@@ -121,8 +128,8 @@ struct Club {
 
 impl Club {
     /// `clock`: milisegundos desde 1970, para que tras reiniciarse los números de viaje superen a los anteriores.
-    fn new(me: u64, set: settings::Lan, pet: (Pet, bool), clock: u64) -> Self {
-        Club { me, set, pet, peers: vec![], open: true, place: Place::Home, trip: clock, goal: None, guests: vec![], asked: vec![], hello_at: 0., events: vec![], out: vec![] }
+    fn new(me: u64, set: settings::Lan, pet: ([Pet; 2], bool), clock: u64) -> Self {
+        Club { me, set, pet, peers: vec![], open: true, places: [const { Place::Home }; 2], trip: clock, goal: None, guests: vec![], asked: vec![], hello_at: 0., events: vec![], out: vec![] }
     }
 
     fn rules(&self) -> bool { self.set.world.home == self.me }
@@ -134,13 +141,13 @@ impl Club {
         self.set.world.cell(id).is_some() && match self.set.known(id) { IN => self.set.door != DOOR_NONE, 0 => self.set.door == DOOR_ANY, _ => false }
     }
 
-    fn room_for(&self, id: u64) -> bool { self.open && self.welcome(id) && (self.guests.len() < GUESTS || self.guests.iter().any(|g| g.owner == id)) }
+    fn room_for(&self, id: u64) -> bool { self.open && self.welcome(id) && self.guests.len() < GUESTS }
 
-    /// Equipos adonde puede ir el gato ahora y por qué lado quedan.
-    fn hosts(&self, now: f64) -> Vec<(u64, Edge)> {
-        if self.place != Place::Home { return vec![] }
+    /// Equipos adonde puede ir ahora ese gato y por qué lado quedan.
+    fn hosts(&self, cat: usize, now: f64) -> Vec<(u64, Edge)> {
+        if self.places[cat] != Place::Home { return vec![] }
         let all = self.peers.iter().filter(|p| p.open && now - p.seen < LOST).filter_map(|p| Some((p.id, self.set.world.toward(self.me, p.id)?)));
-        all.filter(|h| self.goal.is_none_or(|g| g == h.0)).collect()
+        all.filter(|h| self.goal.is_none_or(|g| g.1 != cat || g.0 == h.0)).collect()
     }
 
     /// A quién le apetece visitar entre `hosts`: más a menudo a los amigos. Cambia cada minuto, por si un sitio no se puede alcanzar.
@@ -151,26 +158,26 @@ impl Club {
         hosts.iter().find(|h| { let w = weight(h); let here = left < w; left = left.saturating_sub(w); here }).copied()
     }
 
-    /// La visita de `owner` jugó con el gato de aquí.
-    fn played(&mut self, owner: u64) {
-        let Some(g) = self.guests.iter_mut().find(|g| g.owner == owner) else { return };
+    /// La visita jugó con un gato de aquí.
+    fn played(&mut self, who: Who) {
+        let Some(g) = self.guests.iter_mut().find(|g| g.who == who) else { return };
         g.games += 1;
-        self.set.played(owner, 1);
+        self.set.played(who.0, 1);
         self.hello_at = 0.;
     }
 
     fn status(&self, now: f64) -> Status {
         let online = self.peers.iter().filter(|p| now - p.seen < LOST).map(|p| Seen { id: p.id, pet: p.pet, open: p.open }).collect();
-        let cat = if let Place::Away { host, .. } = self.place { Some(host) } else { None };
-        Status { me: self.me, online, cat, guests: self.guests.iter().filter(|g| g.leaving.is_none()).map(|g| g.owner).collect(), blocked: false }
+        let cats = [0, 1].map(|i| if let Place::Away { host, .. } = self.places[i] { Some(host) } else { None });
+        Status { me: self.me, online, cats, guests: self.guests.iter().filter(|g| g.leaving.is_none()).map(|g| g.who.0).collect(), blocked: false }
     }
 
     fn hello(&self, to: Option<u64>) -> String {
-        let private = to.map_or("- - -".into(), |id| {
-            let (trip, games) = self.guests.iter().find(|g| g.owner == id).map_or((0, 0), |g| (g.trip, g.games));
-            format!("{} {trip} {games}", self.room_for(id) as u8)
+        let private = to.map_or("- - - - -".into(), |id| {
+            let [a, b] = [0, 1].map(|i| self.guests.iter().find(|g| g.who == (id, i)).map_or((0, 0), |g| (g.trip, g.games)));
+            format!("{} {} {} {} {}", self.room_for(id) as u8, a.0, a.1, b.0, b.1)
         });
-        format!("hola {private}\n{}\n{}\n{}", self.set.name.text(), self.pet.0.name.text(), if self.rules() { self.set.world.to_text() } else { String::new() })
+        format!("hola {private}\n{}\n{}\n{}", self.set.name.text(), self.pet.0[0].name.text(), if self.rules() { self.set.world.to_text() } else { String::new() })
     }
 
     fn tell(&mut self, id: u64, text: String) {
@@ -178,7 +185,7 @@ impl Club {
     }
 
     /// Cambiaron los ajustes.
-    fn update(&mut self, mut set: settings::Lan, pet: (Pet, bool), open: bool) {
+    fn update(&mut self, mut set: settings::Lan, pet: ([Pet; 2], bool), open: bool) {
         if self.set.world.version > set.world.version { set.world = self.set.world }
         let old = (self.set, self.pet, self.open);
         (self.set, self.pet, self.open) = (set, pet, open);
@@ -194,35 +201,40 @@ impl Club {
         }
     }
 
-    /// El gato salió de la pantalla por `edge`.
-    fn cross(&mut self, edge: Edge, at: f32, pet: &Pet, grow: bool, now: f64) {
-        let hosts = self.hosts(now);
+    /// El gato `cat` salió de la pantalla por `edge`.
+    fn cross(&mut self, cat: usize, edge: Edge, at: f32, pet: &Pet, grow: bool, now: f64) {
+        let hosts = self.hosts(cat, now);
         let side: Vec<_> = hosts.iter().filter(|h| h.1 == edge).copied().collect();
         // si otro monitor tapa el lado que toca, a quien le pidieron visitar se llega por cualquiera
         let host = if hosts.len() == 1 { hosts.first().copied() } else { self.fancy(&side, now) };
-        let Some((host, _)) = host else { return self.events.push(Event::Enter(edge, at)) };
+        let Some((host, _)) = host else { return self.events.push(Event::Enter(cat, edge, at)) };
         self.trip += 1;
-        self.goal = None;
-        let text = format!("cruza {} {} {at}\n{}", self.trip, edge as usize, describe(pet, grow));
-        self.place = Place::Going { host, trip: self.trip, edge, at, text, since: now, sent: f64::MIN };
+        if self.goal.is_some_and(|g| g.1 == cat) { self.goal = None }
+        let text = format!("cruza {} {} {at} {cat}\n{}", self.trip, edge as usize, describe(pet, grow));
+        self.places[cat] = Place::Going { host, trip: self.trip, edge, at, text, since: now, sent: f64::MIN };
     }
 
-    /// La visita de `owner` salió de la pantalla por `edge`.
-    fn dismiss(&mut self, owner: u64, edge: Edge, at: f32, now: f64) {
-        if let Some(g) = self.guests.iter_mut().find(|g| g.owner == owner) { g.leaving = Some((edge, at, now, f64::MIN)) }
+    /// La visita salió de la pantalla por `edge`.
+    fn dismiss(&mut self, who: Who, edge: Edge, at: f32, now: f64) {
+        if let Some(g) = self.guests.iter_mut().find(|g| g.who == who) { g.leaving = Some((edge, at, now, f64::MIN)) }
     }
 
-    /// Llama al gato para que vuelva.
-    fn call(&mut self) { if let Place::Away { host, trip, .. } = self.place { self.tell(host, format!("ven {trip}")) } }
-
-    fn lose(&mut self) {
-        self.place = Place::Home;
-        self.events.push(Event::Enter(Edge::Bottom, 0.5));
+    /// Hay un gato propio con `id` o, con `going`, de camino.
+    fn bound(&self, id: u64, going: bool) -> bool {
+        self.places.iter().any(|p| match p { Place::Away { host, .. } => *host == id, Place::Going { host, .. } => going && *host == id, Place::Home => false })
     }
 
-    fn drop_guest(&mut self, owner: u64) {
-        let Some(i) = self.guests.iter().position(|g| g.owner == owner) else { return };
-        if self.guests.remove(i).leaving.is_none() { self.events.push(Event::Gone(owner)) }
+    /// Llama a un gato para que vuelva.
+    fn call(&mut self, cat: usize) { if let Place::Away { host, trip, .. } = self.places[cat] { self.tell(host, format!("ven {trip}")) } }
+
+    fn lose(&mut self, cat: usize) {
+        self.places[cat] = Place::Home;
+        self.events.push(Event::Enter(cat, Edge::Bottom, 0.5));
+    }
+
+    fn drop_guest(&mut self, i: usize) {
+        let g = self.guests.remove(i);
+        if g.leaving.is_none() { self.events.push(Event::Gone(g.who)) }
         self.hello_at = 0.;
     }
 
@@ -236,7 +248,7 @@ impl Club {
         let (head, body) = text.split_once('\n').unwrap_or((text, ""));
         let mut words = head.split(' ');
         let kind = words.next()?;
-        if kind == "hola" { return self.greeted(from, id, count, [words.next()?, words.next()?, words.next()?], body, now) }
+        if kind == "hola" { return self.greeted(from, id, count, [words.next()?, words.next()?, words.next()?, words.next()?, words.next()?], body, now) }
         let p = &mut self.peers[known?];
         p.count = count;
         // cualquier mensaje prueba que sigue ahí; si ya se le dio por apagado, primero tiene que saludar
@@ -247,13 +259,23 @@ impl Club {
         }
         let trip: u64 = words.next()?.parse().ok()?;
         let mut side = || Some((*Edge::ALL.get(words.next()?.parse::<usize>().ok()?)?, words.next()?.parse::<f32>().ok().filter(|v| (0.0..=1.).contains(v))?));
-        // de un regalo, ese número es el suyo
+        // de un regalo o una nota, ese número es el suyo
         match kind {
             "regalo" => {
-                let gift = words.next()?.parse().ok().filter(|k| *k < PRESENTS)?;
+                let gift = words.next()?.parse().ok().filter(|k| *k < crate::brain::PRESENTS)?;
                 self.set.world.cell(id)?;
                 if matches!(self.set.known(id), KEEP_OUT | OUT) { self.tell(id, format!("devuelto {trip}")) }
                 else if !self.events.contains(&Event::Gift(id, trip, gift)) { self.events.push(Event::Gift(id, trip, gift)) }
+                return Some(());
+            }
+            "nota" => {
+                let who = self.guests.iter().find(|g| g.who.0 == id && g.leaving.is_none())?.who;
+                let e = Event::Note(who, trip, Note::of(body));
+                if !self.events.contains(&e) { self.events.push(e) }
+                return Some(());
+            }
+            "leida" => {
+                if self.set.delivered(id, trip) { self.events.push(Event::Read(id, trip)) }
                 return Some(());
             }
             "guardado" | "devuelto" => {
@@ -262,55 +284,65 @@ impl Club {
             }
             _ => {}
         }
-        let away = matches!(self.place, Place::Away { host, trip: t, .. } if (host, t) == (id, trip));
-        let visit = self.guests.iter().position(|g| (g.owner, g.trip) == (id, trip));
+        // qué gato propio hizo ese viaje
+        let mine = self.places.iter().position(|p| matches!(p, Place::Away { host, trip: t, .. } | Place::Going { host, trip: t, .. } if (*host, *t) == (id, trip)));
+        let away = mine.filter(|i| matches!(self.places[*i], Place::Away { .. }));
+        let visit = self.guests.iter().position(|g| (g.who.0, g.trip) == (id, trip));
         match kind {
             "cruza" => {
                 let (edge, at) = side()?;
+                let who = (id, words.next()?.parse().ok().filter(|c| *c < 2)?);
                 if visit.is_none() {
+                    // puede quedar uno de un viaje anterior: no ocupa sitio
+                    if let Some(i) = self.guests.iter().position(|g| g.who == who) { self.drop_guest(i) }
                     if !self.room_for(id) {
                         self.tell(id, format!("no {trip}"));
                         return Some(());
                     }
                     let (pet, grow) = settings::pet_in(body);
-                    self.guests.retain(|g| g.owner != id);
-                    self.guests.push(Guest { owner: id, trip, games: 0, dress: body.into(), leaving: None });
+                    self.guests.push(Guest { who, trip, games: 0, dress: body.into(), leaving: None });
                     self.hello_at = 0.;
-                    self.events.push(Event::Arrive(id, edge.opposite(), at, pet, grow));
+                    self.events.push(Event::Arrive(who, edge.opposite(), at, pet, grow));
                 }
                 self.tell(id, format!("llego {trip}"));
             }
             "aspecto" => if let Some(g) = visit.map(|i| &mut self.guests[i]) && g.dress != body {
                 g.dress = body.into();
                 let (pet, grow) = settings::pet_in(body);
-                self.events.push(Event::Dress(id, pet, grow));
+                self.events.push(Event::Dress(g.who, pet, grow));
             },
             "llego" => self.landed(id, trip),
-            "no" => if let Place::Going { host, trip: t, edge, at, .. } = self.place && (host, t) == (id, trip) {
-                self.place = Place::Home;
-                self.events.push(Event::Enter(edge, at));
+            "no" => if let Some(cat) = mine && let Place::Going { edge, at, .. } = self.places[cat] {
+                self.places[cat] = Place::Home;
+                self.events.push(Event::Enter(cat, edge, at));
             },
             "vuelve" => {
                 let (edge, at) = side()?;
-                if away {
-                    self.place = Place::Home;
-                    self.events.push(Event::Enter(edge.opposite(), at));
+                if let Some(cat) = away {
+                    self.places[cat] = Place::Home;
+                    self.events.push(Event::Enter(cat, edge.opposite(), at));
                 }
                 self.tell(id, format!("recibido {trip}"));
             }
-            "recibido" | "fuera" => if visit.is_some() { self.drop_guest(id) },
-            "ven" => if visit.is_some() { self.events.push(Event::Call(id)) },
+            "recibido" | "fuera" => if let Some(i) = visit { self.drop_guest(i) },
+            "ven" => if let Some(i) = visit { self.events.push(Event::Call(self.guests[i].who)) },
             _ => {}
         }
         Some(())
     }
 
     fn landed(&mut self, id: u64, trip: u64) {
-        if matches!(self.place, Place::Going { host, trip: t, .. } if (host, t) == (id, trip)) { self.place = Place::Away { host: id, trip, games: 0 } }
+        for p in &mut self.places {
+            if matches!(*p, Place::Going { host, trip: t, .. } if (host, t) == (id, trip)) {
+                *p = Place::Away { host: id, trip, games: 0 };
+                // si lleva una nota, que no espere al siguiente saludo
+                self.hello_at = 0.;
+            }
+        }
     }
 
-    /// `private`: si deja entrar al gato de aquí, qué viaje suyo tiene y cuánto ha jugado en él. Guiones si el saludo es para todos.
-    fn greeted(&mut self, addr: SocketAddr, id: u64, count: u64, private: [&str; 3], body: &str, now: f64) -> Option<()> {
+    /// `private`: si deja entrar a los gatos de aquí y, de cada uno, qué viaje suyo tiene y cuánto ha jugado en él. Guiones si el saludo es para todos.
+    fn greeted(&mut self, addr: SocketAddr, id: u64, count: u64, private: [&str; 5], body: &str, now: f64) -> Option<()> {
         let mut lines = body.splitn(3, '\n');
         let (name, pet, world) = (Name::of(lines.next()?), Name::of(lines.next()?), settings::world_in(lines.next()?));
         let i = match self.peers.iter().position(|p| p.id == id) {
@@ -332,22 +364,25 @@ impl Club {
             self.asked.push(id);
             self.events.push(Event::Ask(id));
         }
-        let (Ok(open), Ok(hosted), Ok(played)) = (private[0].parse::<u8>(), private[1].parse::<u64>(), private[2].parse::<usize>()) else { return Some(()) };
+        let Ok(open) = private[0].parse::<u8>() else { return Some(()) };
         self.peers[i].open = open == 1;
-        if hosted != 0 { self.landed(id, hosted) }
-        match self.place {
-            Place::Away { host, trip, .. } if host == id && hosted != trip => self.lose(),
-            Place::Away { host, ref mut games, .. } if host == id => {
-                let more = played.min(PLAYS).saturating_sub(*games);
-                *games += more;
-                if more > 0 {
-                    self.set.played(id, more);
-                    self.events.push(Event::Played(id, more));
+        for cat in 0..2 {
+            let (Ok(hosted), Ok(played)) = (private[1 + 2 * cat].parse::<u64>(), private[2 + 2 * cat].parse::<usize>()) else { return Some(()) };
+            if hosted != 0 { self.landed(id, hosted) }
+            match self.places[cat] {
+                Place::Away { host, trip, .. } if host == id && hosted != trip => self.lose(cat),
+                Place::Away { host, ref mut games, .. } if host == id => {
+                    let more = played.min(PLAYS).saturating_sub(*games);
+                    *games += more;
+                    if more > 0 {
+                        self.set.played(id, more);
+                        self.events.push(Event::Played(id, more));
+                    }
                 }
+                // un viaje viejo: aquí manda el dueño, y su gato no está allí
+                _ if hosted != 0 => self.tell(id, format!("fuera {hosted}")),
+                _ => {}
             }
-            // un viaje viejo: aquí manda el dueño, y su gato no está allí
-            _ if hosted != 0 => self.tell(id, format!("fuera {hosted}")),
-            _ => {}
         }
         Some(())
     }
@@ -356,37 +391,39 @@ impl Club {
     fn step(&mut self, now: f64) -> f64 {
         let mut busy = false;
         // le cerraron la puerta antes de salir
-        if self.goal.is_some() && self.place == Place::Home && self.hosts(now).is_empty() { self.goal = None }
-        match &mut self.place {
-            Place::Going { edge, at, since, .. } if now - *since > GIVE_UP => {
-                self.events.push(Event::Enter(*edge, *at));
-                self.place = Place::Home;
-            }
-            Place::Going { host, sent, text, .. } => {
-                busy = true;
-                if now - *sent >= RETRY {
-                    *sent = now;
-                    let (host, text) = (*host, text.clone());
-                    self.tell(host, text);
+        if let Some((_, cat)) = self.goal && self.places[cat] == Place::Home && self.hosts(cat, now).is_empty() { self.goal = None }
+        for cat in 0..2 {
+            match &mut self.places[cat] {
+                Place::Going { edge, at, since, .. } if now - *since > GIVE_UP => {
+                    self.events.push(Event::Enter(cat, *edge, *at));
+                    self.places[cat] = Place::Home;
                 }
+                Place::Going { host, sent, text, .. } => {
+                    busy = true;
+                    if now - *sent >= RETRY {
+                        *sent = now;
+                        let (host, text) = (*host, text.clone());
+                        self.tell(host, text);
+                    }
+                }
+                Place::Away { host, .. } => {
+                    let host = *host;
+                    if self.awake(host, now).is_none() { self.lose(cat) }
+                }
+                Place::Home => {}
             }
-            Place::Away { host, .. } => {
-                let host = *host;
-                if self.awake(host, now).is_none() { self.lose() }
-            }
-            Place::Home => {}
         }
         for i in (0..self.guests.len()).rev() {
-            let (owner, trip) = (self.guests[i].owner, self.guests[i].trip);
-            if self.awake(owner, now).is_none() { self.drop_guest(owner); continue }
+            let (who @ (owner, _), trip) = (self.guests[i].who, self.guests[i].trip);
+            if self.awake(owner, now).is_none() { self.drop_guest(i); continue }
             if self.guests[i].leaving.is_none() && !(self.open && self.welcome(owner)) {
                 let edge = self.set.world.toward(self.me, owner).unwrap_or(Edge::Bottom);
-                self.events.push(Event::Gone(owner));
+                self.events.push(Event::Gone(who));
                 self.guests[i].leaving = Some((edge, 0.5, now, f64::MIN));
             }
             let Some((edge, at, since, sent)) = &mut self.guests[i].leaving else { continue };
             // si no contesta, al dejar de tenerlo aquí su dueño lo recupera
-            if now - *since > GIVE_UP { self.drop_guest(owner); continue }
+            if now - *since > GIVE_UP { self.drop_guest(i); continue }
             busy = true;
             if now - *sent >= RETRY {
                 *sent = now;
@@ -399,11 +436,15 @@ impl Club {
             let near: Vec<u64> = self.peers.iter().filter(|p| now - p.seen < LOST).map(|p| p.id).collect();
             for id in near {
                 self.tell(id, self.hello(Some(id)));
-                if let Some((n, kind)) = self.set.next_gift(id) { self.tell(id, format!("regalo {n} {kind}")) }
+                if let Some((n, gift)) = self.set.next_gift(id) { self.tell(id, format!("regalo {n} {gift}")) }
+                // la lleva un gato: no sale de aquí hasta que hay uno allí
+                if self.bound(id, false) && let Some((n, note)) = self.set.note_for(id) { self.tell(id, format!("nota {n}\n{}", note.text())) }
             }
             self.out.push((None, self.hello(None)));
             // se repite con cada saludo, por si se pierde alguno
-            if let Place::Away { host, trip, .. } = self.place { self.tell(host, format!("aspecto {trip}\n{}", describe(&self.pet.0, self.pet.1))) }
+            for cat in 0..2 {
+                if let Place::Away { host, trip, .. } = self.places[cat] { self.tell(host, format!("aspecto {trip}\n{}", describe(&self.pet.0[cat], self.pet.1))) }
+            }
         }
         let next = (self.hello_at - now).max(0.01);
         if busy { next.min(RETRY) } else { next }
@@ -614,7 +655,7 @@ impl Lan {
         // sin poder guardarlos, valen hasta cerrar
         let _ = settings::change(|s| s.lan.prepare(who.id));
         let set = settings::get();
-        let shared = Arc::new(Shared { club: Mutex::new(Club::new(who.id, set.lan, (set.pets[0], set.grow), clock())), stop: AtomicBool::new(false), start: Instant::now() });
+        let shared = Arc::new(Shared { club: Mutex::new(Club::new(who.id, set.lan, (set.pets, set.grow), clock())), stop: AtomicBool::new(false), start: Instant::now() });
         let (theirs, cat) = (shared.clone(), cat as isize);
         let thread = Some(std::thread::spawn(move || serve(&theirs, &who, &set.lan.code, cat, msg)));
         Some(Lan { shared, thread, code: set.lan.code })
@@ -632,22 +673,22 @@ impl Lan {
 
     pub fn update(&self, open: bool) {
         let set = settings::get();
-        self.club().update(set.lan, (set.pets[0], set.grow), open);
+        self.club().update(set.lan, (set.pets, set.grow), open);
         self.wake();
     }
 
-    pub fn cross(&self, edge: Edge, at: f32, pet: &Pet, grow: bool) {
-        self.club().cross(edge, at, pet, grow, self.shared.now());
+    pub fn cross(&self, cat: usize, edge: Edge, at: f32, pet: &Pet, grow: bool) {
+        self.club().cross(cat, edge, at, pet, grow, self.shared.now());
         self.wake();
     }
 
-    pub fn dismiss(&self, owner: u64, edge: Edge, at: f32) {
-        self.club().dismiss(owner, edge, at, self.shared.now());
+    pub fn dismiss(&self, who: Who, edge: Edge, at: f32) {
+        self.club().dismiss(who, edge, at, self.shared.now());
         self.wake();
     }
 
-    pub fn played(&self, owner: u64) {
-        self.club().played(owner);
+    pub fn played(&self, who: Who) {
+        self.club().played(who);
         self.wake();
     }
 
@@ -657,20 +698,32 @@ impl Lan {
         self.wake();
     }
 
-    pub fn call(&self) {
-        self.club().call();
+    /// La nota `n` de `id` ya se ve aquí.
+    pub fn read(&self, id: u64, n: u64) {
+        self.club().tell(id, format!("leida {n}"));
         self.wake();
     }
 
-    pub fn visit(&self, id: u64) { self.club().goal = Some(id) }
+    /// Puede ir un gato a esa pantalla, y no hay ninguno allí ni de camino.
+    pub fn awaits(&self, id: u64) -> bool {
+        let club = self.club();
+        club.awake(id, self.shared.now()).is_some_and(|p| p.open) && !club.bound(id, true)
+    }
+
+    pub fn call(&self, cat: usize) {
+        self.club().call(cat);
+        self.wake();
+    }
+
+    pub fn visit(&self, id: u64, cat: usize) { self.club().goal = Some((id, cat)) }
 
     /// Lados por los que puede irse de visita, y si le pidieron ir con alguien en concreto.
-    pub fn exits(&self) -> ([bool; 4], bool) {
+    pub fn exits(&self, cat: usize) -> ([bool; 4], bool) {
         let club = self.club();
         let now = self.shared.now();
-        let hosts = club.hosts(now);
+        let hosts = club.hosts(cat, now);
         let to = club.fancy(&hosts, now).map(|h| h.1);
-        (Edge::ALL.map(|e| Some(e) == to), club.goal.is_some_and(|g| hosts.iter().any(|h| h.0 == g)))
+        (Edge::ALL.map(|e| Some(e) == to), club.goal.is_some_and(|g| g.1 == cat && hosts.iter().any(|h| h.0 == g.0)))
     }
 
     /// Lado por el que vuelve a su casa el gato de `owner`.
@@ -764,7 +817,7 @@ mod tests {
                 let mut set = settings::get().lan;
                 (set.name, set.door) = (Name::of(&format!("Persona {id}")), DOOR_ANY);
                 if id == 1 { set.world = World::new(1, set.name) }
-                Club::new(id, set, (Pet { name: Name::of(&format!("Gato {id}")), ..settings::get().pets[0] }, true), 1000)
+                Club::new(id, set, ([Pet { name: Name::of(&format!("Gato {id}")), ..settings::get().pets[0] }; 2], true), 1000)
             }).collect();
             Net { clubs, on: vec![true; n as usize], now: 0., loss, seed: 7, count: 0, events: vec![] }
         }
@@ -798,18 +851,22 @@ mod tests {
             }
         }
 
-        /// En qué pantallas se ve al gato de `id`.
-        fn seen(&self, id: u64) -> Vec<u64> {
-            let there = |c: &Club| if c.me == id { c.place == Place::Home } else { c.guests.iter().any(|g| g.owner == id && g.leaving.is_none()) };
+        /// En qué pantallas se ve al primer gato de `id`.
+        fn seen(&self, id: u64) -> Vec<u64> { self.find(id, 0) }
+
+        fn find(&self, id: u64, cat: usize) -> Vec<u64> {
+            let there = |c: &Club| if c.me == id { c.places[cat] == Place::Home } else { c.guests.iter().any(|g| g.who == (id, cat) && g.leaving.is_none()) };
             self.clubs.iter().zip(&self.on).filter(|(c, on)| **on && there(c)).map(|(c, _)| c.me).collect()
         }
 
-        fn visit(&mut self, from: usize, to: u64) {
+        fn visit(&mut self, from: usize, to: u64) { self.send(from, 0, to) }
+
+        fn send(&mut self, from: usize, cat: usize, to: u64) {
             let now = self.now;
             let c = &mut self.clubs[from];
-            c.goal = Some(to);
-            let edge = c.hosts(now).first().map_or(Edge::Left, |h| h.1);
-            c.cross(edge, 0.25, &settings::get().pets[0], true, now);
+            c.goal = Some((to, cat));
+            let edge = c.hosts(cat, now).first().map_or(Edge::Left, |h| h.1);
+            c.cross(cat, edge, 0.25, &settings::get().pets[0], true, now);
         }
 
         fn change(&mut self, i: usize, f: impl FnOnce(&mut settings::Lan)) {
@@ -834,13 +891,13 @@ mod tests {
             assert_eq!([1, 2, 3, 4].map(|id| n.seen(id)), [[2], [1], [2], [2]]);
             // el dueño lo llama y sale por su lado
             n.events.clear();
-            for _ in 0..10 { n.clubs[2].call(); n.run(0.5) }
-            assert!(n.events.iter().any(|e| matches!(e, (2, Event::Call(3)))));
+            for _ in 0..10 { n.clubs[2].call(0); n.run(0.5) }
+            assert!(n.events.iter().any(|e| matches!(e, (2, Event::Call((3, 0))))));
             let now = n.now;
-            n.clubs[1].dismiss(3, Edge::Right, 0.75, now);
+            n.clubs[1].dismiss((3, 0), Edge::Right, 0.75, now);
             n.run(LOST + 3.);
             assert_eq!(n.seen(3), [3]);
-            if loss == 0 { assert!(n.events.iter().any(|e| matches!(e, (3, Event::Enter(Edge::Left, 0.75))))) }
+            if loss == 0 { assert!(n.events.iter().any(|e| matches!(e, (3, Event::Enter(0, Edge::Left, 0.75))))) }
         }
     }
 
@@ -879,9 +936,9 @@ mod tests {
         n.visit(0, 2);
         n.run(1.);
         assert_eq!(n.seen(1), [1], "sin permiso no entra");
-        assert!(n.clubs[0].hosts(n.now).iter().all(|h| h.0 != 2), "ni lo intenta");
+        assert!(n.clubs[0].hosts(0, n.now).iter().all(|h| h.0 != 2), "ni lo intenta");
         // aunque su programa haga trampa
-        let text = "cruza 9999 2 0.5\n";
+        let text = "cruza 9999 2 0.5 0\n";
         n.count += 1;
         n.clubs[1].hear(addr(0), 1, n.count, text, n.now);
         assert!(n.clubs[1].guests.is_empty());
@@ -900,7 +957,7 @@ mod tests {
         let c = &mut n.clubs[2];
         c.update(c.set, c.pet, false);
         n.run(3.);
-        assert!(n.clubs[0].hosts(n.now).iter().all(|h| h.0 != 3));
+        assert!(n.clubs[0].hosts(0, n.now).iter().all(|h| h.0 != 3));
     }
 
     #[test]
@@ -947,13 +1004,13 @@ mod tests {
         let mut n = Net::new(2, 0);
         n.run(6.);
         n.count += 9;
-        for bad in ["", "hola", "hola 1", "hola 1 1", "hola x x x\n\n", "hola 1 1 -1\na\nb\n", "cruza 9999 9 0.5", "cruza 9999 1 NaN", "cruza 9999 1 7", "cruza -1 1 0", "llego", "regalo 5", "regalo 5 9", "regalo x 1", "guardado 5", "llego 1001", "vuelve 5 1 1", "ven 4", "adios 3 3"] {
+        for bad in ["", "hola", "hola 1", "hola 1 1", "hola x x x\n\n", "hola 1 1 -1 0 0\na\nb\n", "cruza 9999 9 0.5 0", "cruza 9999 1 NaN 0", "cruza 9999 1 7 0", "cruza 9999 1 0.5 2", "cruza 9999 1 0.5", "cruza -1 1 0 0", "llego", "regalo 5", "regalo 5 9", "regalo 5 4", "regalo 5 4\n\n", "regalo x 1", "guardado 5", "llego 1001", "vuelve 5 1 1", "ven 4", "adios 3 3"] {
             n.count += 1;
             n.clubs[0].hear(addr(1), 2, n.count, bad, n.now);
         }
         assert!(n.clubs[0].guests.is_empty() && n.seen(1) == [1]);
         let (count, now) = (n.count, n.now);
-        assert!(n.clubs[1].hear(addr(0), 1, count, "hola 1 0 0\na\nb\n", now).is_some() && n.clubs[1].hear(addr(0), 1, count, "hola 1 0 0\na\nb\n", now).is_none(), "repetido");
+        assert!(n.clubs[1].hear(addr(0), 1, count, "hola 1 0 0 0 0\na\nb\n", now).is_some() && n.clubs[1].hear(addr(0), 1, count, "hola 1 0 0 0 0\na\nb\n", now).is_none(), "repetido");
     }
 
     #[test]
@@ -976,12 +1033,34 @@ mod tests {
             n.run(10.);
             n.events.clear();
             let c = &mut n.clubs[0];
-            let (mut pet, grow) = c.pet;
-            (pet.look.skin, pet.name) = (5, Name::of("Otro"));
-            c.update(c.set, (pet, grow), true);
+            let (mut pets, grow) = c.pet;
+            (pets[0].look.skin, pets[0].name) = (5, Name::of("Otro"));
+            let pet = pets[0];
+            c.update(c.set, (pets, grow), true);
             n.run(if loss == 0 { 0.2 } else { 20. });
             let told: Vec<_> = n.events.iter().filter(|e| matches!(e.1, Event::Dress(..))).collect();
-            assert_eq!(told, [&(2, Event::Dress(1, pet, grow))], "una sola vez, y enseguida; pérdida {loss}, está en {:?}", n.seen(1));
+            assert_eq!(told, [&(2, Event::Dress((1, 0), pet, grow))], "una sola vez, y enseguida; pérdida {loss}, está en {:?}", n.seen(1));
+        }
+    }
+
+    /// Los dos gatos de una persona viajan cada uno por su cuenta.
+    #[test]
+    fn the_second_cat_travels_too() {
+        for loss in [0, 60] {
+            let mut n = Net::new(3, loss);
+            n.run(20.);
+            while n.find(1, 0) != [2] { n.send(0, 0, 2); n.run(4.) }
+            while n.find(1, 1) != [2] { n.send(0, 1, 2); n.run(4.) }
+            assert_eq!((n.find(1, 0), n.find(1, 1), n.clubs[1].guests.len()), (vec![2], vec![2], 2), "los dos en la misma casa");
+            let now = n.now;
+            n.clubs[1].dismiss((1, 0), Edge::Left, 0.5, now);
+            n.run(LOST + 3.);
+            assert_eq!((n.find(1, 0), n.find(1, 1)), (vec![1], vec![2]), "vuelve solo uno");
+            while n.find(1, 0) != [3] { n.send(0, 0, 3); n.run(4.) }
+            assert_eq!(n.find(1, 1), [2], "cada uno en una casa");
+            n.on[0] = false;
+            n.run(LOST + 1.);
+            assert!(n.clubs[1].guests.is_empty() && n.clubs[2].guests.is_empty());
         }
     }
 
@@ -991,7 +1070,7 @@ mod tests {
             let mut n = Net::new(2, loss);
             n.run(20.);
             while n.seen(1) != [2] { n.visit(0, 2); n.run(5.) }
-            for _ in 0..3 { n.clubs[1].played(1); n.run(4.) }
+            for _ in 0..3 { n.clubs[1].played((1, 0)); n.run(4.) }
             n.run(6.);
             let told = |n: &Net| n.events.iter().map(|e| if let (1, Event::Played(2, more)) = e { *more } else { 0 }).sum::<usize>();
             assert_eq!(told(&n), 3, "se cuenta una vez cada juego; pérdida {loss}, está en {:?}", n.seen(1));
@@ -1012,7 +1091,8 @@ mod tests {
             n.on[1] = false;
             n.run(LOST + 1.);
             n.events.clear();
-            n.change(0, |s| { for k in [2, 0, 3] { s.give(2, k, 500) } s.give(3, 1, 500) });
+            let gifts = [2, 1, 3];
+            n.change(0, |s| { for g in gifts { s.give(2, g, 500) } s.give(3, gifts[0], 500) });
             n.run(20.);
             assert_eq!((n.clubs[0].set.pending(2), n.clubs[0].set.pending(3)), (3, 0));
             assert!(n.events.iter().any(|e| matches!(e, (1, Event::Settled(3, _, false)))) && n.clubs[2].set.unopened().is_none());
@@ -1021,8 +1101,30 @@ mod tests {
             n.on[1] = true;
             n.run(40.);
             let got: Vec<usize> = n.events.iter().filter_map(|e| if let (2, Event::Gift(1, _, k)) = e { Some(*k) } else { None }).collect();
-            assert_eq!((got, n.clubs[0].set.pending(2)), (vec![2, 0, 3], 0), "en orden y sin repetir");
+            assert_eq!((got, n.clubs[0].set.pending(2)), (gifts.to_vec(), 0), "en orden y sin repetir");
             assert_eq!(n.events.iter().filter(|e| matches!(e, (1, Event::Settled(2, _, true)))).count(), 3);
+        }
+    }
+
+    #[test]
+    fn the_cat_carries_the_note() {
+        for loss in [0, 90] {
+            let mut n = Net::new(3, loss);
+            n.run(20.);
+            let note = Note::of("Nos vemos, ñandú");
+            n.change(0, |s| s.write(2, note, 500));
+            n.run(10.);
+            assert!(!n.events.iter().any(|e| matches!(e.1, Event::Note(..))), "sin gato no llega");
+            while n.find(1, 1) != [2] { n.send(0, 1, 2); n.run(5.) }
+            n.run(20.);
+            assert!(n.events.iter().any(|e| *e == (2, Event::Note((1, 1), 500, note))), "la trae el segundo gato");
+            assert!(!n.events.iter().any(|e| matches!(e, (3, Event::Note(..)))) && n.clubs[0].set.note_for(2).is_some());
+            // hasta que se ve, la sigue enviando
+            for _ in 0..10 {
+                n.clubs[1].tell(1, "leida 500".into());
+                n.run(1.);
+            }
+            assert_eq!((n.events.iter().filter(|e| **e == (1, Event::Read(2, 500))).count(), n.clubs[0].set.note_for(2)), (1, None));
         }
     }
 
@@ -1032,7 +1134,7 @@ mod tests {
         n.run(6.);
         n.change(0, |s| s.played(3, 50));
         let c = &n.clubs[0];
-        let hosts = c.hosts(n.now);
+        let hosts = c.hosts(0, n.now);
         let to = |id| (0..700).filter(|m| c.fancy(&hosts, *m as f64 * 60.).unwrap().0 == id).count();
         assert!(to(3) > 3 * to(2) && to(2) > 30, "{} {}", to(3), to(2));
         assert!(c.fancy(&[], 0.).is_none());
@@ -1047,9 +1149,9 @@ mod tests {
         (pet.name, pet.born, pet.look.skin) = (Name::of("Kyra"), 20000, 6);
         pet.tastes.wants[2] = 150;
         let now = n.now;
-        n.clubs[0].cross(Edge::Right, 0.25, &pet, false, now);
+        n.clubs[0].cross(1, Edge::Right, 0.25, &pet, false, now);
         n.run(0.5);
-        assert!(n.events.iter().any(|e| matches!(e, (2, Event::Arrive(1, Edge::Left, 0.25, p, false)) if *p == pet)), "{:?}", n.events);
+        assert!(n.events.iter().any(|e| matches!(e, (2, Event::Arrive((1, 1), Edge::Left, 0.25, p, false)) if *p == pet)), "{:?}", n.events);
     }
 
     #[test]

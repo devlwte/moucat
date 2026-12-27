@@ -1,5 +1,5 @@
 //! Lo que elige el usuario, guardado en un .ini junto al programa.
-use crate::brain::{CELLS as ROOMS, Design, Edge, FLOORS, FULL, NEWBORN, PRESENTS, Piece, Tastes};
+use crate::brain::{CELLS as ROOMS, Design, Edge, FLOORS, FULL, NEWBORN, PRESENTS, Piece, SHELVED, Tastes};
 use crate::house::PAINTS;
 use crate::skins::{ACCESSORIES, COLLARS, FLOWER, Look, SKINS};
 use std::{path::PathBuf, sync::Mutex, time::{SystemTime, UNIX_EPOCH}};
@@ -13,6 +13,8 @@ pub const DOTS: (usize, usize) = (100, 400);
 const GROWS_IN: usize = 14;
 /// Letras del nombre, en unidades de Windows.
 pub const NAME: usize = 15;
+/// Letras de una nota.
+pub const NOTE: usize = 60;
 /// Letras del código que comparten los equipos, y las que puede llevar: sin las que se confunden al copiarlo.
 pub const CODE: usize = 8;
 const LETTERS: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -20,20 +22,23 @@ const LETTERS: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 pub const COLUMNS: usize = 5;
 pub const CELLS: usize = COLUMNS * 3;
 
+/// Texto corto que cabe en los ajustes.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Name([u16; NAME]);
+pub struct Text<const N: usize>([u16; N]);
+pub type Name = Text<NAME>;
+pub type Note = Text<NOTE>;
 
-impl Name {
-    const NONE: Name = Name([0; NAME]);
+impl<const N: usize> Text<N> {
+    pub const NONE: Self = Text([0; N]);
 
     /// Lo que no quepa se corta por letras enteras.
     pub fn of(text: &str) -> Self {
-        let (mut name, mut len) = ([0; NAME], 0);
+        let (mut name, mut len) = ([0; N], 0);
         for c in text.trim().chars().filter(|c| !c.is_control()) {
-            if len + c.len_utf16() > NAME { break }
+            if len + c.len_utf16() > N { break }
             len += c.encode_utf16(&mut name[len..]).len();
         }
-        Name(name)
+        Text(name)
     }
 
     pub fn text(&self) -> String {
@@ -124,12 +129,16 @@ pub struct Lan {
     games: [(u64, usize); KNOWN],
     /// Regalos por entregar: a quién, su número y cuál es. Con 0, el hueco está libre.
     sent: [(u64, u64, usize); GIFTS],
-    /// Número del último que se envió; siempre sube.
+    /// Notas que un gato de aquí tiene que llevar: a quién y su número. Una por persona.
+    notes: [(u64, u64, Note); GIFTS],
+    /// Número del último regalo o nota; siempre sube.
     last_sent: u64,
     /// Regalos que el gato aún no ha abierto: de quién y cuál.
     inbox: [(u64, usize); GIFTS],
     /// Último regalo que llegó de cada persona, para no repetirlo.
     got: [(u64, u64); KNOWN],
+    /// Los últimos que abrió el gato, para la repisa: el más nuevo va primero.
+    pub mementos: [Option<usize>; SHELVED],
     pub world: World,
 }
 
@@ -158,7 +167,7 @@ impl Lan {
 
     /// Deja el mundo en el que está; al conectarse otra vez crea uno propio.
     pub fn leave(&mut self) {
-        (self.code, self.world, self.sent) = ([0; CODE], World::EMPTY, [(0, 0, 0); GIFTS]);
+        (self.code, self.world, self.sent, self.notes) = ([0; CODE], World::EMPTY, [(0, 0, 0); GIFTS], [(0, 0, Note::NONE); GIFTS]);
         // haberlos sacado de un mundo no vale para otro
         for id in self.expelled().map(|p| p.0).collect::<Vec<_>>() { self.readmit(id) }
     }
@@ -198,28 +207,55 @@ impl Lan {
 
     pub fn can_give(&self, id: u64) -> bool { self.pending(id) < EACH && self.sent.iter().any(|g| g.0 == 0 || self.world.cell(g.0).is_none()) }
 
-    pub fn give(&mut self, id: u64, kind: usize, clock: u64) {
+    pub fn give(&mut self, id: u64, gift: usize, clock: u64) {
         if !self.can_give(id) { return }
         // los de quien ya no está en el mundo no se pueden entregar
         let Some(i) = self.sent.iter().position(|g| g.0 == 0 || self.world.cell(g.0).is_none()) else { return };
         self.last_sent = clock.max(self.last_sent + 1);
-        self.sent[i] = (id, self.last_sent, kind);
+        self.sent[i] = (id, self.last_sent, gift);
     }
 
     /// El regalo que toca entregar a `id`: de uno en uno y en orden.
-    pub fn next_gift(&self, id: u64) -> Option<(u64, usize)> { self.sent.iter().filter(|g| g.0 == id && id != 0).map(|g| (g.1, g.2)).min() }
+    pub fn next_gift(&self, id: u64) -> Option<(u64, usize)> { self.sent.iter().filter(|g| g.0 == id && id != 0).map(|g| (g.1, g.2)).min_by_key(|g| g.0) }
 
     /// `id` contestó por el regalo `n`. Devuelve cuál era.
     pub fn settled(&mut self, id: u64, n: u64) -> Option<usize> {
         let g = self.sent.iter_mut().find(|g| (g.0, g.1) == (id, n) && id != 0)?;
-        Some(std::mem::take(g).2)
+        Some(std::mem::replace(g, (0, 0, 0)).2)
+    }
+
+    fn note_slot(&self) -> Option<usize> { self.notes.iter().position(|g| g.0 == 0 || self.world.cell(g.0).is_none()) }
+
+    pub fn can_write(&self, id: u64) -> bool { self.note_for(id).is_none() && self.note_slot().is_some() }
+
+    pub fn write(&mut self, id: u64, note: Note, clock: u64) {
+        if !self.can_write(id) || note == Note::NONE { return }
+        let Some(i) = self.note_slot() else { return };
+        self.last_sent = clock.max(self.last_sent + 1);
+        self.notes[i] = (id, self.last_sent, note);
+    }
+
+    /// La nota que espera a que un gato se la lleve a `id`.
+    pub fn note_for(&self, id: u64) -> Option<(u64, Note)> { self.notes.iter().find(|g| g.0 == id && id != 0).map(|g| (g.1, g.2)) }
+
+    /// A quiénes hay que llevarles una, la más antigua primero.
+    pub fn addressees(&self) -> Vec<u64> {
+        let mut all: Vec<_> = self.notes.iter().filter(|g| g.0 != 0 && self.world.cell(g.0).is_some()).map(|g| (g.1, g.0)).collect();
+        all.sort();
+        all.into_iter().map(|g| g.1).collect()
+    }
+
+    /// La nota `n` ya salió en la pantalla de `id`.
+    pub fn delivered(&mut self, id: u64, n: u64) -> bool {
+        let g = self.notes.iter_mut().find(|g| (g.0, g.1) == (id, n) && id != 0);
+        g.map(|g| *g = (0, 0, Note::NONE)).is_some()
     }
 
     /// Guarda el regalo `n` de `id`. `None` si no cabe; `false` si ya había llegado.
-    pub fn receive(&mut self, id: u64, n: u64, kind: usize) -> Option<bool> {
+    pub fn receive(&mut self, id: u64, n: u64, gift: usize) -> Option<bool> {
         if self.got.iter().any(|g| g.0 == id && g.1 >= n) { return Some(false) }
         let free = self.inbox.iter().position(|g| g.0 == 0)?;
-        self.inbox[free] = (id, kind);
+        self.inbox[free] = (id, gift);
         note(&mut self.got, id, n);
         Some(true)
     }
@@ -231,6 +267,8 @@ impl Lan {
         let Some(i) = self.inbox.iter().position(|g| *g == gift) else { return };
         self.inbox[i] = (0, 0);
         self.inbox[i..].rotate_left(1);
+        self.mementos.rotate_right(1);
+        self.mementos[0] = Some(gift.1);
     }
 
     pub fn games(&self, id: u64) -> usize { self.games.iter().find(|k| k.0 == id && id != 0).map_or(0, |k| k.1) }
@@ -295,6 +333,8 @@ pub struct Settings {
     pub climb: bool,
     pub night: bool,
     pub free: bool,
+    /// Preguntar por versiones nuevas, que usa internet.
+    pub news: bool,
     pub grow: bool,
     pub ball: bool,
     pub bowl: bool,
@@ -307,6 +347,8 @@ pub struct Settings {
     pub house_at: Option<(i32, i32)>,
     pub design: Design,
     pub lan: Lan,
+    /// Dónde quedó la ventana de personalización: x, y, ancho y alto en píxeles, y si estaba maximizada.
+    pub panel: Option<([i32; 4], bool)>,
 }
 
 const DEFAULT: Settings = Settings {
@@ -315,13 +357,14 @@ const DEFAULT: Settings = Settings {
         Pet { look: Look { skin: 7, accessory: FLOWER, collar: 3 }, name: Name::NONE, born: 0, tastes: NEWBORN },
     ],
     friend: false,
-    size: 1, sound: true, volume: 50, dot: false, dot_size: DOTS.0, keys: true, music: true, rest: true, climb: true, night: true, free: false,
+    size: 1, sound: true, volume: 50, dot: false, dot_size: DOTS.0, keys: true, music: true, rest: true, climb: true, night: true, free: false, news: false,
     grow: true, ball: false, bowl: false, bed: false, food: FULL, bowl_at: None, bed_at: None,
     house: false, house_at: None,
     // con algo puesto para que se entienda qué es
     design: Design { floors: 2, paint: [0; 3], sign: true,
         cells: [Some(Piece::Carton), None, Some(Piece::Post), None, Some(Piece::Window), None, None, Some(Piece::Hammock), None, None, None, None] },
-    lan: Lan { on: false, name: Name::NONE, code: [0; CODE], door: DOOR_ASK, known: [(0, 0); KNOWN], removed: [(0, Name::NONE); KNOWN], games: [(0, 0); KNOWN], sent: [(0, 0, 0); GIFTS], last_sent: 0, inbox: [(0, 0); GIFTS], got: [(0, 0); KNOWN], world: World::EMPTY },
+    lan: Lan { on: false, name: Name::NONE, code: [0; CODE], door: DOOR_ASK, known: [(0, 0); KNOWN], removed: [(0, Name::NONE); KNOWN], games: [(0, 0); KNOWN], sent: [(0, 0, 0); GIFTS], notes: [(0, 0, Note::NONE); GIFTS], last_sent: 0, inbox: [(0, 0); GIFTS], got: [(0, 0); KNOWN], mementos: [None; SHELVED], world: World::EMPTY },
+    panel: None,
 };
 static CURRENT: Mutex<Settings> = Mutex::new(DEFAULT);
 
@@ -392,15 +435,18 @@ impl Settings {
         let removed: String = l.removed.iter().rev().filter(|r| r.0 != 0 && l.known(r.0) == OUT).map(|(id, name)| format!("sacado={id:x} {}\n", name.text())).collect();
         let games: String = l.games.iter().rev().filter(|k| k.0 != 0).map(|(id, n)| format!("amigo={id:x} {n}\n")).collect();
         let mut gifts = if l.last_sent == 0 { String::new() } else { format!("regalos={}\n", l.last_sent) };
-        for (id, n, kind) in l.sent.iter().filter(|g| g.0 != 0) { gifts += &format!("regalo_para={id:x} {n} {kind}\n") }
-        for (id, kind) in l.inbox.iter().filter(|g| g.0 != 0) { gifts += &format!("regalo_de={id:x} {kind}\n") }
+        for (id, n, g) in l.sent.iter().filter(|g| g.0 != 0) { gifts += &format!("regalo_para={id:x} {n} {g}\n") }
+        for (id, n, note) in l.notes.iter().filter(|g| g.0 != 0) { gifts += &format!("nota_para={id:x} {n} {}\n", note.text()) }
+        for (id, g) in l.inbox.iter().filter(|g| g.0 != 0) { gifts += &format!("regalo_de={id:x} {g}\n") }
         for (id, n) in l.got.iter().rev().filter(|g| g.0 != 0) { gifts += &format!("regalo_visto={id:x} {n}\n") }
+        if l.mementos[0].is_some() { gifts += &format!("recuerdos={}\n", l.mementos.iter().flatten().map(|k| k.to_string()).collect::<Vec<_>>().join(" ")) }
         let lan = if l.name == Name::NONE { String::new() } else {
             format!("red={}\npersona={}\nmundo_codigo={}\npuerta={}\n{known}{removed}{games}{gifts}{}", l.on as u8, l.name.text(), l.code_text(), l.door, l.world.to_text())
         };
-        self.pets[0].to_text("") + &self.pets[1].to_text("2") + &lan + &things + &house + &format!("tamano={}\nsonidos={}\nvolumen={}\npuntito={}\npuntito_tamano={}\nteclado={}\nmusica={}\ndescansos={}\nventanas={}\nnoche={}\nlibre={}\n",
+        self.pets[0].to_text("") + &self.pets[1].to_text("2") + &lan + &things + &house + &format!("tamano={}\nsonidos={}\nvolumen={}\npuntito={}\npuntito_tamano={}\nteclado={}\nmusica={}\ndescansos={}\nventanas={}\nnoche={}\nlibre={}\nversiones={}\n",
             self.size, self.sound as u8, self.volume, self.dot as u8, self.dot_size,
-            self.keys as u8, self.music as u8, self.rest as u8, self.climb as u8, self.night as u8, self.free as u8)
+            self.keys as u8, self.music as u8, self.rest as u8, self.climb as u8, self.night as u8, self.free as u8, self.news as u8)
+            + &self.panel.map_or(String::new(), |([x, y, w, h], max)| format!("ventana={x} {y} {w} {h} {}\n", max as u8))
     }
 
     /// Lo que falte o esté fuera de rango se queda como viene de fábrica.
@@ -434,19 +480,26 @@ impl Settings {
                     continue;
                 }
                 "regalos" => { s.lan.last_sent = value.trim().parse().unwrap_or(0); continue }
-                "regalo_para" | "regalo_de" | "regalo_visto" => {
-                    let mut parts = value.trim().split(' ');
-                    let id = parts.next().and_then(|v| u64::from_str_radix(v, 16).ok()).filter(|id| *id != 0);
-                    let rest: Vec<u64> = parts.filter_map(|v| v.parse().ok()).collect();
-                    let Some(id) = id else { continue };
-                    match (key.trim(), &rest[..]) {
-                        ("regalo_para", &[n, kind]) if kind < PRESENTS as u64 => if let Some(g) = s.lan.sent.iter_mut().find(|g| g.0 == 0) { *g = (id, n, kind as usize) },
-                        ("regalo_de", &[kind]) if kind < PRESENTS as u64 => if let Some(g) = s.lan.inbox.iter_mut().find(|g| g.0 == 0) { *g = (id, kind as usize) },
-                        ("regalo_visto", &[n]) => note(&mut s.lan.got, id, n),
-                        _ => {}
-                    }
+                "nota_para" => {
+                    let mut parts = value.trim().splitn(3, ' ');
+                    if let (Some(Ok(id @ 1..)), Some(Ok(n)), Some(text)) = (parts.next().map(|v| u64::from_str_radix(v, 16)), parts.next().map(str::parse), parts.next())
+                        && let Some(g) = s.lan.notes.iter_mut().find(|g| g.0 == 0) { *g = (id, n, Note::of(text)) }
                     continue;
                 }
+                "regalo_para" | "regalo_de" | "regalo_visto" => {
+                    let mut parts = value.trim().split(' ');
+                    let Some(id) = parts.next().and_then(|v| u64::from_str_radix(v, 16).ok()).filter(|id| *id != 0) else { continue };
+                    let mut number = || parts.next().and_then(|v| v.parse::<u64>().ok());
+                    let n = if key == "regalo_de" { Some(0) } else { number() };
+                    let Some(n) = n else { continue };
+                    if key == "regalo_visto" { note(&mut s.lan.got, id, n); continue }
+                    let Some(gift) = number().map(|k| k as usize).filter(|k| *k < PRESENTS) else { continue };
+                    if key == "regalo_para" {
+                        if let Some(g) = s.lan.sent.iter_mut().find(|g| g.0 == 0) { *g = (id, n, gift) }
+                    } else if let Some(g) = s.lan.inbox.iter_mut().find(|g| g.0 == 0) { *g = (id, gift) }
+                    continue;
+                }
+                "recuerdos" => { for (to, k) in s.lan.mementos.iter_mut().zip(value.split_whitespace().filter_map(|v| v.parse().ok()).filter(|k| *k < PRESENTS)) { *to = Some(k) } continue }
                 "lugar" => {
                     let mut parts = value.trim().splitn(3, ' ');
                     let (cell, id) = (parts.next().and_then(|v| v.parse::<usize>().ok()), parts.next().and_then(|v| u64::from_str_radix(v, 16).ok()));
@@ -461,6 +514,11 @@ impl Settings {
                         s.design.cells = [None; ROOMS];
                         for (cell, c) in s.design.cells.iter_mut().zip(list) { *cell = c.checked_sub(1).map(|i| Piece::ALL[i]) }
                     }
+                    continue;
+                }
+                "ventana" => {
+                    let list: Vec<i32> = value.split_whitespace().filter_map(|v| v.parse().ok().filter(|v| (-100_000..100_000).contains(v))).collect();
+                    if let [x, y, w, h, max] = list[..] && w > 0 && h > 0 { s.panel = Some(([x, y, w, h], max != 0)) }
                     continue;
                 }
                 "casa_en" => { s.house_at = point(); continue }
@@ -494,6 +552,7 @@ impl Settings {
                 "ventanas" => s.climb = v != 0,
                 "noche" => s.night = v != 0,
                 "libre" => s.free = v != 0,
+                "versiones" => s.news = v != 0,
                 "red" => s.lan.on = v != 0,
                 "puerta" if v <= DOOR_NONE => s.lan.door = v,
                 "crecer" => s.grow = v != 0,
@@ -517,22 +576,24 @@ mod tests {
 
     #[test]
     fn survives_saving_and_bad_files() {
-        let mut lan = Lan { on: true, name: Name::of("Sala de estar"), code: *b"K7QF29MD", door: DOOR_NONE, known: [(0, 0); KNOWN], removed: [(0, Name::NONE); KNOWN], games: [(0, 0); KNOWN], sent: [(0, 0, 0); GIFTS], last_sent: 0, inbox: [(0, 0); GIFTS], got: [(0, 0); KNOWN], world: World::new(0xab, Name::of("Sala de estar")) };
+        let mut lan = Lan { on: true, name: Name::of("Sala de estar"), code: *b"K7QF29MD", door: DOOR_NONE, known: [(0, 0); KNOWN], removed: [(0, Name::NONE); KNOWN], games: [(0, 0); KNOWN], sent: [(0, 0, 0); GIFTS], notes: [(0, 0, Note::NONE); GIFTS], last_sent: 0, inbox: [(0, 0); GIFTS], got: [(0, 0); KNOWN], mementos: [None; SHELVED], world: World::new(0xab, Name::of("Sala de estar")) };
         lan.world.seat(0xcd, Name::of("Otro = 2"));
         for (id, what) in [(0xcd, IN), (0xef, KEEP_OUT)] { lan.judge(id, what) }
         lan.world.seat(0x11, Name::of("La de al lado"));
         lan.expel(0x11);
         for (id, n) in [(0xcd, 4), (0xef, 20)] { lan.played(id, n) }
-        for kind in 0..3 { lan.give(0xcd, kind, 1000); lan.receive(0xcd, 5 + kind as u64, kind); }
+        for (i, gift) in [0, 1, 2, 3].into_iter().enumerate() { lan.give(0xcd, gift, 1000); lan.receive(0xcd, 5 + i as u64, gift); }
+        lan.opened((0xcd, 1));
+        lan.write(0xcd, Note::of("¿Vienes = 2 hoy?"), 1000);
         let s = Settings { pets: [
                 Pet { look: Look { skin: 9, accessory: 3, collar: 0 }, name: Name::of("Ñoño = 1"), born: 20000, tastes: Tastes { wants: [150; _], corners: [70; _] } },
                 Pet { look: Look { skin: 2, accessory: 1, collar: 4 }, name: Name::of("Dos"), born: 20001, tastes: Tastes { wants: [60; _], corners: [130; _] } },
-            ], friend: true, size: 2, sound: false, volume: 35, dot: true, dot_size: 250, keys: false, music: false, rest: false, climb: false, night: false, free: true,
+            ], friend: true, size: 2, sound: false, volume: 35, dot: true, dot_size: 250, keys: false, music: false, rest: false, climb: false, night: false, free: true, news: true,
             grow: false, ball: true, bowl: true, bed: true, food: 1, bowl_at: Some((-300, 40)), bed_at: Some((5, 6)),
             house: true, house_at: Some((9, -8)), design: Design { floors: 1, paint: [4, 0, 2], sign: false,
-                cells: [Some(Piece::Lamp), None, Some(Piece::Post), None, None, Some(Piece::Tower), None, None, Some(Piece::Frame), None, None, Some(Piece::Tank)] }, lan };
+                cells: [Some(Piece::Lamp), None, Some(Piece::Post), None, None, Some(Piece::Tower), None, None, Some(Piece::Frame), None, None, Some(Piece::Tank)] }, lan, panel: Some(([-900, 20, 844, 677], true)) };
         assert_eq!(Settings::parse(&s.to_text()), s);
-        assert_eq!(Settings::parse("gato=99\ncollar=-1\ncasa_pisos=4\ncasa_colores=1 9 1\ncasa_piezas=1 99\ntamano=x\ngustos=1 2 900\nbasura\n=\n"), DEFAULT);
+        assert_eq!(Settings::parse("gato=99\ncollar=-1\ncasa_pisos=4\ncasa_colores=1 9 1\ncasa_piezas=1 99\ntamano=x\ngustos=1 2 900\nventana=1 2 0 4 1\nbasura\n=\n"), DEFAULT);
         let old = Settings::parse("gustos=120 80\ncasa_piezas=4 0 1 0 5 0 0 3\n");
         assert_eq!(old.pets[0].tastes.wants[..3], [120, 80, 100]);
         assert_eq!(old.design, DEFAULT.design);
@@ -602,10 +663,18 @@ mod tests {
         assert!(!l.can_give(5), "no caben más");
         l.world.remove(3);
         assert!(l.can_give(5));
-        for n in 1..=GIFTS as u64 { assert_eq!(l.receive(2, n, n as usize % PRESENTS), Some(true)) }
+        for n in 1..=GIFTS as u64 { assert_eq!(l.receive(2, n, n as usize % 4), Some(true)) }
         assert_eq!((l.receive(2, 3, 0), l.receive(2, 99, 0), l.unopened()), (Some(false), None, Some((2, 1))));
         l.opened((2, 1));
-        assert_eq!((l.unopened(), l.receive(2, 99, 0)), (Some((2, 2)), Some(true)));
+        assert_eq!((l.unopened(), l.receive(2, 99, 0), l.mementos), (Some((2, 2)), Some(true), [Some(1), None, None, None]));
+        l.write(2, Note::of(" \n "), 0);
+        assert!(l.can_write(2) && l.addressees().is_empty(), "vacía no es una nota");
+        l.write(4, Note::of("a"), 0);
+        l.write(2, Note::of("b"), 0);
+        let (n, note) = l.note_for(2).unwrap();
+        l.write(2, Note::of("c"), 0);
+        assert_eq!((l.addressees(), l.note_for(2), l.can_write(2)), (vec![4, 2], Some((n, note)), false), "una por persona");
+        assert_eq!((l.delivered(2, n + 1), l.delivered(2, n), l.delivered(2, n), l.addressees()), (false, true, false, vec![4]));
         l.judge(2, KEEP_OUT);
         assert_eq!(l.unopened(), None, "los de alguien bloqueado se tiran");
     }

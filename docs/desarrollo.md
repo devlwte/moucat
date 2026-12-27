@@ -24,7 +24,8 @@ Cómo está hecho Moucat y qué conviene saber antes de cambiarlo.
 | `src/settings.rs` | Ajustes y su archivo `.ini` |
 | `src/sound.rs` | Lectura de los sonidos y reproducción |
 | `src/lan.rs` | Mundo de la red: quién está, quién entra, dónde anda cada gato, firma, cifrado y envío |
-| `src/tag.rs` | Nombre que llevan encima las visitas |
+| `src/tag.rs` | Nombre que llevan encima las visitas y nota abierta |
+| `src/news.rs` | Aviso opcional de versiones nuevas |
 | `src/volume.rs` | Avisos de cambio de volumen y de dispositivo de audio |
 | `src/trash.rs` | Aviso de elementos nuevos en la papelera |
 | `src/files.rs` | Detección de archivos bajo el puntero y del menú contextual |
@@ -43,7 +44,9 @@ Cómo está hecho Moucat y qué conviene saber antes de cambiarlo.
 - `GROWN=0`: con `SHEET`, dibuja la hoja como cachorro; admite valores hasta 1.
 - `PROPS=ruta.raw`: guarda sus cosas en crudo, 192 × 192 BGRA cada una.
 - `GIFTS=ruta.raw`: guarda la cajita y los regalos en crudo, 144 × 144 BGRA cada uno.
-- `HOUSE=ruta.raw`: guarda en crudo, BGRA, cinco casas y cuatro techos de 684 × 684 y el catálogo de 528 × 528.
+- `HOUSE=ruta.raw`: guarda en crudo, BGRA, cinco casas y cuatro techos de 684 × 684 y el catálogo de 627 × 627.
+- `NOTE=ruta.raw`: guarda en crudo, BGRA, la nota más larga.
+- `cargo test asks_github -- --ignored --nocapture`: pregunta a GitHub cuál es la última versión.
 - `PUNTOS="x,y x,y" cargo test puntos -- --ignored --nocapture`: dice si hay un archivo en esos puntos.
 
 Después de cambiar el dibujo hay que mirar las hojas: las pruebas solo detectan cuadros vacíos,
@@ -140,14 +143,29 @@ cortados por el borde o aspectos repetidos.
 - La clave privada está en `moucat.key`, junto al `.ini`, cifrada para ese usuario de Windows. Copiada a otro equipo no sirve, y
   ahí se crea otra.
 - Con «Mundo de tu red» apagado no se abre ningún puerto. Encendido, el hilo de red saluda cada 2 s.
-- Las visitas tienen su propio `Home` vacío: no usan la casa ni las cosas de quien las recibe.
+- La ventana de personalización se dibuja en unidades lógicas y `Panel::fit` calcula la escala según su tamaño: al estirarla crece todo.
+  `Panel::settle` corre con el temporizador de la vista previa: guarda `ventana` si cambió y, si algo quedó fuera, la mete en el
+  monitor más cercano. Mientras la mueven no toca nada.
+- Las visitas usan el `Home` de quien las recibe, con el mismo `swap`. No entran en la caja ni usan la pecera, que son de uno en
+  uno. En `Home::right` se aparta el lado derecho de la cama y del plato: si los dos lados están ocupados, no van. Al quitar un gato
+  de la pantalla hay que llamar a `Home::vacate`.
+- La bola se reparte una sola vez por cuadro entre todos los presentes, con `take_turns`.
+- Los dos gatos viajan por separado: en la red cada gato es un `Who`, la persona y cuál de los dos. La amistad se cuenta por persona.
 - Cada visita lleva su propio `Pair`, que juega con el primer gato o, si no está o anda ocupado, con el segundo. Al quitar una
-  visita hay que pasar por `send_off`: si no, quien jugaba con ella se queda esperándola.
+  visita hay que pasar por `send_off`: si no, quien jugaba con ella se queda esperándola. Las visitas libres juegan entre sí con
+  `App::mingle`, y eso no cuenta para la amistad.
 - Quien recibe cuenta los juegos y manda el total de la visita en cada saludo. El dueño suma solo lo que falta, así que un
   mensaje perdido o repetido no cambia la cuenta, y nunca cree más de 12 por visita. Se guarda en `amigo`, por persona.
 - Los regalos los guarda quien los envía (`regalo_para`) hasta que el otro contesta que ya los tiene en su disco. Van de uno en
   uno y con un número que siempre sube, así que repetir un mensaje no repite el regalo. Quien recibe los guarda en `regalo_de`
   hasta que el gato abre la caja.
+- La nota, de 60 letras como mucho, la lleva un gato. Se guarda en `nota_para`, una por persona, y solo se envía mientras un gato
+  propio está en esa pantalla. Si no hay ninguno, `App::send_notes` manda uno en cuanto pueda. Quien recibe contesta cuando ya se
+  ve; ocupa el lugar del nombre hasta sumar 20 s de uso del equipo.
+- Los últimos cuatro regalos abiertos (`recuerdos`) se ven en la repisa.
+- El aviso de versiones está apagado de fábrica y es lo único que usa internet. Pregunta una vez al día; si no contestan, a la hora.
+  De la respuesta solo se cree el número de versión, y siempre se abre la misma página. Para verlo: `MOUCAT_VERSION=1.0.0`, solo con
+  `debug_assertions`.
 - La cajita es `Home::present` y la abre `Plan::Unwrap`, también fuera del modo libre. Es solo para el primer gato.
 - Para probar varios equipos en uno: copias en carpetas distintas compiladas con `debug_assertions` y
   `MOUCAT_PUERTOS="47801,47802,47803"` (el propio y los de los demás), con el mismo `mundo_codigo` en su `.ini`.
@@ -160,8 +178,8 @@ cortados por el borde o aspectos repetidos.
   monitores.
 - No se sube a ventanas maximizadas, sin barra de título normal o sin espacio encima.
 - En modo libre no reconoce los iconos del escritorio ni lo que hay dentro de las ventanas.
-- De visita, el gato no come ni usa las cosas de esa casa, y dos visitas no juegan entre sí. El segundo gato no viaja, y sus
-  juegos con las visitas no cuentan para la amistad.
+- Los juegos entre dos visitas no cuentan para la amistad. Los regalos los abre solo el primer gato.
+- Todos los del mundo necesitan la misma versión: la 1.3.0 no se entiende con la 1.2.0.
 - Los avisos dependen de que Windows tenga encendidas las notificaciones. Con ellas apagadas, la única señal de que alguien pide
   entrar está en la pestaña Mundo.
 - Pueden esperar 3 regalos por persona y 8 en total. Al cambiar de mundo se pierden los que no se han entregado.

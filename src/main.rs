@@ -7,6 +7,7 @@ mod guard;
 mod house;
 mod lan;
 mod layer;
+mod news;
 mod panel;
 mod props;
 mod scene;
@@ -21,11 +22,11 @@ use album::Album;
 use brain::{Ball, Brain, CELL, Click, Design, Edge, FULL, HALF, House, Pair, Piece, Power, ROOF};
 use draw::Anim;
 use files::Finder;
-use lan::{Event, Lan};
+use lan::{Event, Lan, Who};
 use layer::Layer;
 use house::{SHELF, Tool, View};
 use props::{Kind, Props, State, gift_state, turn_state};
-use settings::{Pet, SIZES, Settings};
+use settings::{Note, Pet, SIZES, Settings};
 use panel::wide;
 use skins::{CATS, Look, NIGHTCAP, SKINS};
 use sound::{Player, Sounds};
@@ -56,6 +57,7 @@ const WM_TRASH: u32 = WM_APP + 9;
 const WM_TRAY_CLICK: u32 = WM_APP + 10;
 const WM_MENU: u32 = WM_APP + 11;
 const WM_LAN: u32 = WM_APP + 12;
+const WM_NEWS: u32 = WM_APP + 13;
 // los ajustes usan los identificadores del panel, a partir de 100
 const CMD_PAUSE: usize = 1;
 const CMD_QUIT: usize = 2;
@@ -66,10 +68,16 @@ const CMD_BUILD: usize = 5;
 const CMD_VISIT: usize = 6;
 const CMD_CALL: usize = 7;
 const CMD_DISMISS: usize = 8;
+const CMD_UPDATE: usize = 9;
+/// Cada cuánto se pregunta por una versión nueva, y cuánto se espera si no contestan.
+const NEWS_EVERY: Duration = Duration::from_secs(24 * 3600);
+const NEWS_RETRY: Duration = Duration::from_secs(3600);
 /// Descanso entre un regalo y el siguiente.
 const BETWEEN_GIFTS: Duration = Duration::from_secs(8);
 /// Como se leen en los avisos.
 pub const GIFT_NAMES: [&str; brain::PRESENTS] = ["Pescado", "Estambre", "Flor", "Juguete"];
+/// Lo que dura una nota a la vista mientras alguien usa el equipo, en segundos.
+const READING: f32 = 20.;
 /// Una visita más larga que esto se despide sola.
 const STAY: Duration = Duration::from_secs(300);
 /// Encima de todo, sin recibir clics ni el foco.
@@ -106,8 +114,15 @@ struct Cat {
     shown: Option<(Frame, POINT)>,
 }
 
-/// Gato de otra persona.
-struct Guest { owner: u64, cat: Cat, tag: Layer, tag_at: Option<(i32, i32)>, pet: Pet, since: Instant, pair: Pair }
+/// Gato de otra persona. `slot`: qué visita es, desde 1.
+struct Guest { who: Who, slot: usize, cat: Cat, tag: Layer, tag_at: Option<(i32, i32)>, pet: Pet, since: Instant, pair: Pair, mail: Mail }
+
+/// La nota que trae una visita: la que falta enseñar, la última que enseñó y la que está a la vista en lugar de su nombre.
+#[derive(Default)]
+struct Mail { new: Option<(u64, Note)>, seen: u64, open: Option<Letter> }
+
+/// `left`: segundos que le quedan.
+struct Letter { layer: Layer, high: f32, left: f32, at: Option<(i32, i32)> }
 
 /// Botón pulsado sobre el Explorador, a la espera de saber si había un archivo.
 struct Press { id: usize, at: POINT, right: bool, file: bool }
@@ -125,7 +140,11 @@ struct App {
     /// El gato está en otro equipo, o de camino.
     away: bool,
     guests: Vec<Guest>,
+    /// Juegos entre visitas, y cuáles juegan.
+    mingle: Option<([Who; 2], Pair)>,
+    /// El segundo gato, si está en casa.
     friend: Option<Cat>,
+    friend_away: bool,
     pair: Pair,
     props: Props,
     /// Armando la casa: se ve el catálogo y se pueden mover las piezas.
@@ -159,6 +178,8 @@ struct App {
     last_gift: Instant,
     /// El que está a la vista, hasta que lo abre.
     gift: Option<(u64, usize)>,
+    /// Cuándo volver a preguntar por versiones nuevas.
+    next_news: Instant,
 }
 
 fn main() {
@@ -219,14 +240,14 @@ unsafe fn run(rescued: bool) {
         let cur = cursor();
         let mut app = App {
             hwnd, dpi, scale, cat: Cat::new(hwnd, (cur.x as f32 / scale + 44., cur.y as f32 / scale + 14.), scale, &set.pets[0]),
-            lan: None, away: false, guests: vec![], friend: None, pair: Pair::new(), props: Props::default(), build: false, carry: None, dark: false, tip: String::new(),
+            lan: None, away: false, guests: vec![], mingle: None, friend: None, friend_away: false, pair: Pair::new(), props: Props::default(), build: false, carry: None, dark: false, tip: String::new(),
             paused: false, fullscreen: false,
             set, tray_icon: tray_icon(&set.pets[0].look), guard: None,
             // batería llena: si arranca con poca, avisa
             power: Power { plugged: false, percent: 100 }, night: false,
             sounds: Sounds::load(&std::env::current_exe().unwrap_or_default().with_file_name("assets")), player: Player::new(),
             finder: Finder::new(hwnd, WM_FILE), press: None, clicks: 0, menu_until: None,
-            last_step: now, last_input: now, last_check: now, last_look: now, last_save: now, last_gift: now, gift: None,
+            last_step: now, last_input: now, last_check: now, last_look: now, last_save: now, last_gift: now, gift: None, next_news: now,
         };
         app.cat.brain.set_free(set.free, std::process::id());
         app.cat.brain.home.food = set.food;
@@ -274,6 +295,7 @@ unsafe fn run(rescued: bool) {
                     WM_PANEL => panel::open(hwnd, WM_SETTINGS),
                     WM_SETTINGS => app.apply_settings(),
                     WM_LAN => app.on_lan(),
+                    WM_NEWS => app.on_news(),
                     WM_VOLUME if app.active() => {
                         app.last_input = Instant::now();
                         // si el primero está ocupado, contesta el otro
@@ -397,6 +419,40 @@ unsafe fn look_around(b: &mut Brain, monitor: HMONITOR, area: (f32, f32, f32, f3
     if let Some(id) = b.standing_on() { b.ride(scene::corner(id, scale), area) }
 }
 
+impl Letter {
+    fn new(from: &str, text: &str, scale: f32) -> Option<Self> {
+        unsafe {
+            let hwnd = extra_window();
+            if hwnd.is_null() { return None }
+            let mut layer = Layer::new(hwnd, (tag::WIDE * scale).round() as usize);
+            let (px, high) = tag::letter(layer.n, from, text, scale);
+            layer.pixels().copy_from_slice(&px);
+            Some(Letter { layer, high, left: READING, at: None })
+        }
+    }
+
+    /// Sigue al gato, sin salirse de la pantalla.
+    unsafe fn follow(&mut self, pos: (f32, f32), scale: f32) {
+        // escala con la que se dibujó: el tamaño pudo cambiar después
+        let k = self.layer.n as f32 / tag::WIDE;
+        let (x, y) = (pos.0 * scale, pos.1 * scale);
+        unsafe {
+            let r = work_area(POINT { x: x as i32, y: y as i32 });
+            let side = self.layer.n as i32;
+            let at = ((x as i32 - side / 2).clamp(r.left, (r.right - side).max(r.left)), ((y - 38. * scale) as i32 - side).max(r.top - ((tag::WIDE - self.high) * k) as i32));
+            let p = POINT { x: at.0, y: at.1 };
+            match self.at {
+                None => {
+                    self.layer.show(&p);
+                    ShowWindow(self.layer.hwnd, SW_SHOWNOACTIVATE);
+                }
+                Some(old) => if old != at { self.layer.move_to(&p) },
+            }
+            self.at = Some(at);
+        }
+    }
+}
+
 impl App {
     fn active(&self) -> bool { !self.paused && !self.fullscreen }
 
@@ -414,6 +470,10 @@ impl App {
                 }
                 self.check_night();
                 self.check_age();
+                if self.set.news && now >= self.next_news {
+                    self.next_news = now + NEWS_RETRY;
+                    news::check(self.hwnd, WM_NEWS);
+                }
                 self.cat.brain.ledge = if self.set.climb && !self.set.free { self.ledge(cursor()) } else { None };
                 if !full {
                     if self.set.dot && guard::ensure(&mut self.guard, self.hwnd).is_err() { restore_cursors() }
@@ -444,7 +504,7 @@ impl App {
             let (monitor, area) = surroundings(&self.cat.brain, self.set.free, cur, self.scale);
             if self.set.free && !self.away { look_around(&mut self.cat.brain, monitor, area, self.scale, look) }
             if look {
-                self.find_exits(monitor);
+                self.find_exits(0, monitor);
                 self.check_gifts(now);
             }
             let dt = elapsed.as_secs_f32().min(0.25);
@@ -459,19 +519,34 @@ impl App {
             if !self.away { self.cat.brain.step(dt, at, area) }
             if let Some(f) = &mut self.friend {
                 let (monitor, around) = surroundings(&f.brain, true, cur, self.scale);
-                look_around(&mut f.brain, monitor, around, self.scale, look);
-                f.brain.listen(level, dt);
                 std::mem::swap(&mut self.cat.brain.home, &mut f.brain.home);
+                look_around(&mut f.brain, monitor, around, self.scale, look);
+                if look {
+                    let (exits, must) = self.lan.as_ref().map_or(([false; 4], false), |l| l.exits(1));
+                    f.brain.exits = ways_out(exits, monitor, must);
+                }
+                f.brain.listen(level, dt);
                 f.brain.step(dt, at, around);
                 std::mem::swap(&mut self.cat.brain.home, &mut f.brain.home);
                 if !self.away { self.pair.step(&mut self.cat.brain, &mut f.brain, dt, area) }
             }
             if let Some((edge, at)) = self.cat.brain.left.take() && let Some(lan) = &self.lan {
                 let pet = Pet { tastes: self.cat.brain.tastes(), ..self.set.pets[0] };
-                lan.cross(edge, at, &pet, self.set.grow);
+                lan.cross(0, edge, at, &pet, self.set.grow);
                 self.leave();
             }
-            self.host(dt, at, cur, level, look);
+            if let Some(f) = &mut self.friend && let Some((edge, at)) = f.brain.left.take() && let Some(lan) = &self.lan {
+                let pet = Pet { tastes: f.brain.tastes(), ..self.set.pets[1] };
+                lan.cross(1, edge, at, &pet, self.set.grow);
+                self.save_tastes(now);
+                self.friend_away = true;
+                self.dismiss_friend();
+            }
+            if look { self.send_notes() }
+            self.host(dt, at, cur, level, look, quiet);
+            let ball = self.cat.brain.home.ball.as_ref().map(|b| b.pos.0);
+            let mut cats: Vec<&mut Brain> = [Some(&mut self.cat).filter(|_| !self.away), self.friend.as_mut()].into_iter().flatten().chain(self.guests.iter_mut().map(|g| &mut g.cat)).map(|c| &mut c.brain).collect();
+            brain::take_turns(ball, &mut cats);
             let away = self.away;
             for (c, pet) in [Some(&mut self.cat).filter(|_| !away), self.friend.as_mut()].into_iter().zip(&self.set.pets) {
                 if let Some(c) = c { c.present(pet.look, self.night, self.scale) }
@@ -518,12 +593,14 @@ impl App {
             unsafe { self.line_up() };
         }
         // el modo libre es lo que le deja salir
-        if self.away && !set.free && let Some(l) = &self.lan { l.call() }
-        if self.away && self.lan.is_none() { unsafe { self.enter(Edge::Bottom, 0.5) } }
+        if self.away && !set.free && let Some(l) = &self.lan { l.call(0) }
+        if self.friend_away && !set.friend && let Some(l) = &self.lan { l.call(1) }
+        if self.lan.is_none() { for (cat, away) in [self.away, self.friend_away].into_iter().enumerate() { if away { unsafe { self.enter(cat, Edge::Bottom, 0.5) } } } }
     }
 
-    /// El gato propio aparece por ese lado.
-    unsafe fn enter(&mut self, edge: Edge, at: f32) {
+    /// Ese gato propio aparece por ese lado.
+    unsafe fn enter(&mut self, cat: usize, edge: Edge, at: f32) {
+        if cat == 1 { return unsafe { self.friend_back(edge, at) } }
         self.away = false;
         self.cat.shown = None;
         unsafe {
@@ -536,6 +613,20 @@ impl App {
         }
     }
 
+    unsafe fn friend_back(&mut self, edge: Edge, at: f32) {
+        self.friend_away = false;
+        unsafe {
+            // pudieron quitarlo mientras estaba fuera
+            self.invite();
+            let Some(f) = &mut self.friend else { return };
+            let (monitor, area) = entrance(edge, self.scale);
+            std::mem::swap(&mut self.cat.brain.home, &mut f.brain.home);
+            f.brain.see(scene::spots(monitor, self.scale), area);
+            f.brain.arrive(edge, at, area);
+            std::mem::swap(&mut self.cat.brain.home, &mut f.brain.home);
+        }
+    }
+
     /// Ya no se le ve aquí.
     unsafe fn leave(&mut self) {
         self.away = true;
@@ -544,9 +635,10 @@ impl App {
         if let Some(f) = &mut self.friend { f.brain.body.waits = false }
     }
 
-    unsafe fn find_exits(&mut self, monitor: HMONITOR) {
-        let (exits, must) = self.lan.as_ref().filter(|_| self.set.free).map_or(([false; 4], false), Lan::exits);
-        self.cat.brain.exits = unsafe { ways_out(exits, monitor, must) };
+    unsafe fn find_exits(&mut self, cat: usize, monitor: HMONITOR) {
+        let (exits, must) = self.lan.as_ref().filter(|_| self.set.free || cat == 1).map_or(([false; 4], false), |l| l.exits(cat));
+        let exits = unsafe { ways_out(exits, monitor, must) };
+        if let Some(c) = if cat == 0 { Some(&mut self.cat) } else { self.friend.as_mut() } { c.brain.exits = exits }
     }
 
     /// Cambió algo en la red: un gato vino, se fue o hay gente nueva.
@@ -555,20 +647,20 @@ impl App {
             let Some(lan) = &self.lan else { return };
             for e in lan.events() {
                 match e {
-                    Event::Enter(edge, at) => self.enter(edge, at),
-                    Event::Arrive(owner, edge, at, pet, grow) => self.welcome(owner, edge, at, pet, grow),
-                    Event::Gone(owner) => self.send_off(|g| g.owner == owner),
+                    Event::Enter(cat, edge, at) => self.enter(cat, edge, at),
+                    Event::Arrive(who, edge, at, pet, grow) => self.welcome(who, edge, at, pet, grow),
+                    Event::Gone(who) => self.send_off(|g| g.who == who),
                     Event::Played(id, times) => { let _ = settings::change(|s| s.lan.played(id, times)); }
-                    Event::Dress(owner, pet, grow) => if let Some(g) = self.guests.iter_mut().find(|g| g.owner == owner) {
+                    Event::Dress(who, pet, grow) => if let Some(g) = self.guests.iter_mut().find(|g| g.who == who) {
                         (g.pet, g.tag_at, g.cat.grown) = (pet, None, pet.grown(grow));
                         g.cat.brain.body.stature = draw::stature(g.cat.grown);
                         g.cat.forget();
                     },
-                    Event::Call(owner) => if let Some(g) = self.guests.iter_mut().find(|g| g.owner == owner) { g.cat.brain.depart() },
-                    Event::Gift(id, n, kind) => {
+                    Event::Call(who) => self.show_out(|g| g.who == who),
+                    Event::Gift(id, n, gift) => {
                         let mut new = None;
                         // solo se contesta si quedó guardado: si no, lo vuelven a enviar
-                        if settings::change(|s| new = s.lan.receive(id, n, kind)).is_err() { continue }
+                        if settings::change(|s| new = s.lan.receive(id, n, gift)).is_err() { continue }
                         let Some(new) = new else { continue };
                         if let Some(l) = &self.lan { l.got(id, n) }
                         if new {
@@ -578,13 +670,23 @@ impl App {
                         }
                     }
                     Event::Settled(id, n, taken) => {
-                        let mut kind = None;
-                        let _ = settings::change(|s| kind = s.lan.settled(id, n));
+                        let mut gift = None;
+                        let _ = settings::change(|s| gift = s.lan.settled(id, n));
                         if let Some(l) = &self.lan { l.update(self.active()) }
-                        let Some(kind) = kind else { continue };
+                        let Some(gift) = gift else { continue };
                         let who = settings::get().lan.world.person(id).unwrap_or_default();
-                        let title = format!("{} para {who}", GIFT_NAMES[kind]);
-                        self.announce(&title, if taken { "Tu regalo ya llegó. Su gato lo abrirá en cuanto pueda." } else { "Tu regalo no se entregó: esa persona no los recibe de ti." });
+                        let title = format!("{} para {who}", GIFT_NAMES[gift]);
+                        self.announce(&title, if taken { "Ya llegó. Su gato abrirá la cajita en cuanto pueda." } else { "No se entregó: esa persona no recibe regalos tuyos." });
+                    }
+                    Event::Note(who, n, note) => if let Some(g) = self.guests.iter_mut().find(|g| g.who == who) {
+                        // no le llegó la respuesta
+                        if g.mail.seen == n { if let Some(l) = &self.lan { l.read(who.0, n) } } else { g.mail.new = Some((n, note)) }
+                    },
+                    Event::Read(id, n) => {
+                        let _ = settings::change(|s| { s.lan.delivered(id, n); });
+                        if let Some(l) = &self.lan { l.update(self.active()) }
+                        let who = settings::get().lan.world.person(id).unwrap_or_default();
+                        self.announce(&format!("Nota para {who}"), "Tu gato ya se la está enseñando.");
                     }
                     Event::Ask(id) => {
                         let who = settings::get().lan.world.person(id).unwrap_or_default();
@@ -601,67 +703,116 @@ impl App {
 
     /// Se van las visitas que cumplan `who`.
     fn send_off(&mut self, who: impl Fn(&Guest) -> bool) {
-        for g in self.guests.extract_if(.., |g| who(g)) { g.pair.part(&mut self.cat.brain, self.friend.as_mut().map(|f| &mut f.brain)) }
+        for g in self.guests.extract_if(.., |g| who(g)) {
+            g.pair.part(&mut self.cat.brain, self.friend.as_mut().map(|f| &mut f.brain));
+            self.cat.brain.home.vacate(g.cat.brain.who());
+        }
+        // la otra se queda sin compañera de juego
+        if let Some((pair, game)) = self.mingle.take_if(|m| !m.0.iter().all(|w| self.guests.iter().any(|g| g.who == *w))) {
+            for g in self.guests.iter_mut().filter(|g| pair.contains(&g.who)) { game.part(&mut g.cat.brain, None) }
+        }
+        self.make_room();
     }
 
-    /// Entra el gato de `owner`.
-    unsafe fn welcome(&mut self, owner: u64, edge: Edge, at: f32, pet: Pet, grow: bool) {
+    /// Pide a esas visitas que se vayan andando.
+    fn show_out(&mut self, who: impl Fn(&Guest) -> bool) {
+        for g in self.guests.iter_mut().filter(|g| who(g)) {
+            std::mem::swap(&mut self.cat.brain.home, &mut g.cat.brain.home);
+            g.cat.brain.depart();
+            std::mem::swap(&mut self.cat.brain.home, &mut g.cat.brain.home);
+        }
+    }
+
+    /// Si no está solo, el primer gato deja libre la derecha de la cama y del plato.
+    fn make_room(&mut self) { self.cat.brain.body.seat = if self.friend.is_some() || !self.guests.is_empty() { -SEAT } else { 0. } }
+
+    /// Entra el gato de otra persona.
+    unsafe fn welcome(&mut self, who: Who, edge: Edge, at: f32, pet: Pet, grow: bool) {
         unsafe {
-            self.send_off(|g| g.owner == owner);
+            self.send_off(|g| g.who == who);
+            let Some(slot) = (1..=lan::GUESTS).find(|s| self.guests.iter().all(|g| g.slot != *s)) else { return };
             let [cat, tag] = [(); 2].map(|_| extra_window());
             if cat.is_null() || tag.is_null() { return }
             let mut cat = Cat::new(cat, (0., 0.), self.scale, &pet);
             cat.grown = pet.grown(grow);
             let b = &mut cat.brain;
             b.body.stature = draw::stature(cat.grown);
-            b.set_free(true, self.last_step.elapsed().subsec_nanos() ^ owner as u32);
+            b.set_free(true, self.last_step.elapsed().subsec_nanos() ^ (who.0 as u32).wrapping_add(who.1 as u32));
             b.sleepy = self.night;
             let (monitor, area) = entrance(edge, self.scale);
+            std::mem::swap(&mut self.cat.brain.home, &mut b.home);
+            b.call_on(slot, SEAT);
             b.see(scene::spots(monitor, self.scale), area);
             b.arrive(edge, at, area);
+            std::mem::swap(&mut self.cat.brain.home, &mut b.home);
             for w in [cat.layer.hwnd, tag] { ShowWindow(w, if self.active() { SW_SHOWNOACTIVATE } else { SW_HIDE }); }
             let tag = Layer::new(tag, (draw::SIDE * self.scale).round() as usize);
-            self.guests.push(Guest { owner, cat, tag, tag_at: None, pet, since: Instant::now(), pair: Pair::with_guest(settings::get().lan.friendship(owner) > 1) });
+            self.guests.push(Guest { who, slot, cat, tag, tag_at: None, pet, since: Instant::now(), pair: Pair::with_guest(settings::get().lan.friendship(who.0) > 1), mail: Mail::default() });
+            self.make_room();
         }
     }
 
     /// Anota las ventanas de las visitas para que `raise` las ponga encima.
     unsafe fn line_up(&mut self) {
-        let mut windows = self.guests.iter().flat_map(|g| [g.cat.layer.hwnd, g.tag.hwnd]);
+        let mut windows = self.guests.iter().flat_map(|g| [g.cat.layer.hwnd, g.mail.open.as_ref().map_or(g.tag.hwnd, |l| l.layer.hwnd)]);
         for w in &GUESTS { w.store(windows.next().map_or(0, |w| w as isize), Relaxed) }
         unsafe { raise() };
     }
 
     /// Mueve y dibuja a las visitas, y devuelve a su dueño a la que sale de la pantalla.
-    unsafe fn host(&mut self, dt: f32, at: (f32, f32), cur: POINT, level: Option<f32>, look: bool) {
+    unsafe fn host(&mut self, dt: f32, at: (f32, f32), cur: POINT, level: Option<f32>, look: bool, quiet: f32) {
         if self.guests.is_empty() { return }
-        let mut gone = vec![];
+        let (mut gone, mut opened) = (vec![], false);
         let around = |b: &Brain, free| unsafe { surroundings(b, free, cur, self.scale).1 };
         let (area, beside) = (around(&self.cat.brain, self.set.free), self.friend.as_ref().map(|f| around(&f.brain, true)));
         for g in &mut self.guests {
             let b = &mut g.cat.brain;
             unsafe {
                 let (monitor, theirs) = surroundings(b, true, cur, self.scale);
+                std::mem::swap(&mut self.cat.brain.home, &mut b.home);
                 look_around(b, monitor, theirs, self.scale, look);
                 if look && let Some(l) = &self.lan {
-                    b.exits = ways_out(l.way_home(g.owner), monitor, true);
+                    b.exits = ways_out(l.way_home(g.who.0), monitor, true);
                     if g.since.elapsed() > STAY { b.depart() }
                 }
                 b.listen(level, dt);
                 b.step(dt, at, theirs);
+                std::mem::swap(&mut self.cat.brain.home, &mut b.home);
                 if let Some((edge, at)) = b.left.take() {
-                    if let Some(l) = &self.lan { l.dismiss(g.owner, edge, at) }
-                    gone.push(g.owner);
+                    if let Some(l) = &self.lan { l.dismiss(g.who, edge, at) }
+                    gone.push(g.who);
                     continue;
                 }
                 let second = self.friend.as_mut().map(|f| &mut f.brain).zip(beside);
                 if g.pair.host((&mut self.cat.brain, area), self.away, second, b, dt) {
                     // si no se puede guardar, lo recuerda hasta cerrar
-                    let _ = settings::change(|s| s.lan.played(g.owner, 1));
-                    if let Some(l) = &self.lan { l.played(g.owner) }
+                    let _ = settings::change(|s| s.lan.played(g.who.0, 1));
+                    if let Some(l) = &self.lan { l.played(g.who) }
                     panel::refresh();
                 }
                 g.cat.present(g.pet.look, self.night, self.scale);
+                // la enseña en cuanto está dentro de la pantalla
+                let (x, y) = g.cat.brain.pos;
+                if x > theirs.0 && x < theirs.2 && y > theirs.1 && let Some((n, note)) = g.mail.new.take() {
+                    let from = self.set.lan.world.person(g.who.0).unwrap_or("alguien".into());
+                    let name = g.pet.name.text();
+                    g.mail.open = Letter::new(&format!("{}, de {from}", if name.is_empty() { "Moucat" } else { &name }), &note.text(), self.scale);
+                    if g.mail.open.is_some() {
+                        ShowWindow(g.tag.hwnd, SW_HIDE);
+                        (g.mail.seen, opened) = (n, true);
+                        if let Some(l) = &self.lan { l.read(g.who.0, n) }
+                    }
+                }
+                if let Some(l) = &mut g.mail.open {
+                    // solo cuenta el tiempo en que hay alguien delante
+                    if quiet < 5. { l.left -= dt }
+                    if l.left > 0. {
+                        l.follow(g.cat.brain.pos, self.scale);
+                        continue;
+                    }
+                    (g.mail.open, g.tag_at, opened) = (None, None, true);
+                    ShowWindow(g.tag.hwnd, SW_SHOWNOACTIVATE);
+                }
                 // el nombre va encima de la cabeza y sigue al gato sin volver a dibujarse
                 let Some((_, p)) = g.cat.shown else { continue };
                 let p = POINT { x: p.x, y: p.y - (tag::ABOVE * self.scale) as i32 };
@@ -677,9 +828,27 @@ impl App {
                 g.tag_at = Some((p.x, p.y));
             }
         }
-        if gone.is_empty() { return }
-        self.send_off(|g| gone.contains(&g.owner));
-        unsafe { self.line_up() };
+        if !gone.is_empty() {
+            self.send_off(|g| gone.contains(&g.who));
+            opened = true;
+        }
+        if opened { unsafe { self.line_up() } }
+        self.mingle(dt, cur);
+    }
+
+    /// Las visitas también juegan entre ellas, de dos en dos y por turnos.
+    fn mingle(&mut self, dt: f32, cur: POINT) {
+        let n = self.guests.len();
+        if n < 2 { return }
+        let pair = |i: usize| [i, (i + 1) % n];
+        let whos: Vec<Who> = self.guests.iter().map(|g| g.who).collect();
+        let (names, game) = self.mingle.get_or_insert_with(|| (pair(0).map(|i| whos[i]), Pair::with_guest(false)));
+        let Some(i) = (0..n).find(|i| pair(*i).map(|i| whos[i]) == *names || pair(*i).map(|i| whos[i]) == [names[1], names[0]]) else { return self.mingle = None };
+        let [a, b] = pair(i);
+        let Ok([x, y]) = self.guests.get_disjoint_mut([a.min(b), a.max(b)]) else { return };
+        let (x, y) = (&mut x.cat.brain, &mut y.cat.brain);
+        let area = unsafe { surroundings(x, true, cur, self.scale).1 };
+        if game.mingle(&mut self.cat.brain.home, x, y, dt, area) { *names = pair(i + 1).map(|i| whos[i % n]) }
     }
 
     /// Saca el siguiente regalo cuando el gato está en casa, y olvida el que ya abrió.
@@ -689,7 +858,10 @@ impl App {
             // la barra de tareas o el monitor cambiaron: se vuelve a colocar
             let lost = stage == 0 && ((g.pos.1 - room.3 + 2.).abs() > 1. || !(room.0..room.2).contains(&g.pos.0));
             self.last_gift = now;
-            if stage > 0 && let Some(gift) = self.gift.take() { let _ = settings::change(|s| s.lan.opened(gift)); }
+            if stage > 0 && let Some(gift) = self.gift.take() {
+                let _ = settings::change(|s| s.lan.opened(gift));
+                self.set = settings::get();
+            }
             if lost { self.cat.brain.home.present = None }
             return;
         }
@@ -706,12 +878,7 @@ impl App {
     /// Trae o despide al segundo gato según los ajustes.
     unsafe fn invite(&mut self) {
         unsafe {
-            if !self.set.friend {
-                self.friend = None;
-                FRIEND.store(0, Relaxed);
-                self.cat.brain.live_alone();
-                return;
-            }
+            if !self.set.friend || self.friend_away { return self.dismiss_friend() }
             if self.friend.is_none() {
                 let hwnd = extra_window();
                 if hwnd.is_null() { return }
@@ -723,14 +890,24 @@ impl App {
                 let mut f = Cat::new(hwnd, (pos.0 + if pos.0 < middle { 160. } else { -160. }, pos.1), self.scale, &self.set.pets[1]);
                 f.brain.set_free(true, self.last_step.elapsed().subsec_nanos() ^ std::process::id());
                 f.brain.sleepy = self.cat.brain.sleepy;
-                (self.cat.brain.body.seat, f.brain.body.seat) = (-SEAT, SEAT);
+                f.brain.body.seat = SEAT;
                 self.friend = Some(f);
+                self.make_room();
                 self.pair = Pair::new();
                 self.check_age();
             }
             if let Some(f) = &self.friend { ShowWindow(f.layer.hwnd, if self.active() { SW_SHOWNOACTIVATE } else { SW_HIDE }); }
             raise();
         }
+    }
+
+    /// El segundo gato ya no está aquí.
+    fn dismiss_friend(&mut self) {
+        self.friend = None;
+        FRIEND.store(0, Relaxed);
+        self.cat.brain.live_alone();
+        self.cat.brain.home.vacate(1);
+        self.make_room();
     }
 
     /// Pone o quita las cosas del gato según los ajustes. Las que faltan de sitio van abajo a la derecha.
@@ -792,7 +969,7 @@ impl App {
                 };
                 let old = *h;
                 (h.at, h.room) = (to, room);
-                for c in self.cats() { c.brain.house_moved(old, to) }
+                for c in self.everyone() { c.brain.house_moved(old, to) }
                 // la cama y el plato que están dentro van con ella
                 for (kind, p) in [(Kind::Bed, bed), (Kind::Bowl, bowl)] {
                     let Some(p) = p.filter(|p| old.floor_under(*p).is_some()) else { continue };
@@ -808,11 +985,11 @@ impl App {
         match kind {
             Kind::Bed if self.cat.brain.home.bed.is_none() => self.cat.brain.home.bed = Some(to),
             Kind::Bed => if let Some(old) = self.cat.brain.home.bed.replace(to) {
-                for c in self.cats() { c.brain.bed_moved(old, to) }
+                for c in self.everyone() { c.brain.bed_moved(old, to) }
             },
             Kind::Bowl => {
                 self.cat.brain.home.bowl = Some(to);
-                for c in self.cats() { c.brain.bowl_moved() }
+                for c in self.everyone() { c.brain.bowl_moved() }
             }
             _ => {}
         }
@@ -1023,11 +1200,12 @@ impl App {
 
     unsafe fn show_props(&mut self) {
         unsafe {
+            let gifts = self.set.lan.mementos;
             let pets = [Some(self.set.pets[0].look), self.set.friend.then_some(self.set.pets[1].look)];
             let view = self.cat.brain.home.house.map(|h| {
                 let rooms = h.design.floors * brain::COLS;
                 let lamp = h.design.cells[..rooms].contains(&Some(Piece::Lamp));
-                View { design: h.design, night: self.dark, lit: lamp && self.dark != h.flipped, build: self.build, crooked: h.crooked, pets,
+                View { design: h.design, night: self.dark, lit: lamp && self.dark != h.flipped, build: self.build, crooked: h.crooked, pets, gifts,
                     hover: self.carry.as_ref().filter(|_| self.props.dragging()).and_then(|_| h.cell_at(self.pointer())) }
             });
             let loose = self.carry.as_ref().filter(|_| self.props.dragging()).map(|c| c.piece);
@@ -1038,7 +1216,7 @@ impl App {
             for (kind, on) in [(Kind::Fish, fish.is_some()), (Kind::Gift, gift.is_some())] {
                 if self.props.keep(kind, on, self.scale) { self.props.stack(raise()) }
             }
-            let plain = View::plain(self.set.design, pets);
+            let plain = View { gifts, ..View::plain(self.set.design, pets) };
             for (kind, on) in [(Kind::Shelf, self.build), (Kind::Front, hidden), (Kind::Loose, loose.is_some())] {
                 let new = self.props.keep(kind, on, self.scale);
                 if kind != Kind::Front { continue }
@@ -1077,13 +1255,12 @@ impl App {
                 c.forget();
             }
         }
-        let tip = if self.away {
-            let s = lan::status();
-            match s.cat.and_then(|id| set.lan.world.person(id)) {
-                Some(at) => format!("{} está con {at}", set.called(0)),
-                None => format!("{} está de camino", set.called(0)),
-            }
-        } else if set.friend { format!("{} y {}", set.called(0), set.called(1)) } else { format!("{}\n{}", set.called(0), set.age(0)) };
+        let cats = lan::status().cats;
+        let out: Vec<String> = [self.away, self.friend_away].into_iter().enumerate().filter(|a| a.1).map(|(i, _)| match cats[i].and_then(|id| set.lan.world.person(id)) {
+            Some(at) => format!("{} está con {at}", set.called(i)),
+            None => format!("{} está de camino", set.called(i)),
+        }).collect();
+        let tip = if !out.is_empty() { out.join("\n") } else if set.friend { format!("{} y {}", set.called(0), set.called(1)) } else { format!("{}\n{}", set.called(0), set.age(0)) };
         if tip != self.tip {
             self.tip = tip;
             unsafe { self.tray(NIM_MODIFY) };
@@ -1283,6 +1460,27 @@ impl App {
         }
     }
 
+    /// Manda un gato a casa de `who`: el primero si vive en modo libre y está en casa; si no, el segundo.
+    unsafe fn visit(&mut self, who: u64) {
+        let cat = if self.set.free && !self.away { 0 } else if self.friend.is_some() { 1 } else { return };
+        let Some(lan) = &self.lan else { return };
+        lan.visit(who, cat);
+        let b = if let Some(f) = self.friend.as_ref().filter(|_| cat == 1) { &f.brain } else { &self.cat.brain };
+        unsafe { self.find_exits(cat, surroundings(b, true, cursor(), self.scale).0) };
+        if cat == 0 { return self.cat.brain.depart() }
+        let Some(f) = &mut self.friend else { return };
+        std::mem::swap(&mut self.cat.brain.home, &mut f.brain.home);
+        f.brain.depart();
+        std::mem::swap(&mut self.cat.brain.home, &mut f.brain.home);
+    }
+
+    /// Si hay una nota pendiente para alguien que recibe, sale un gato a llevarla. De una en una.
+    unsafe fn send_notes(&mut self) {
+        let Some(lan) = &self.lan else { return };
+        let to = self.set.lan.addressees().into_iter().find(|id| lan.awaits(*id));
+        if let Some(id) = to { unsafe { self.visit(id) } }
+    }
+
     unsafe fn on_menu(&mut self, cmd: usize, who: u64) {
         unsafe {
             match cmd {
@@ -1291,19 +1489,15 @@ impl App {
                     self.paused = !self.paused;
                     return self.apply_active();
                 }
+                CMD_UPDATE => return news::download(),
                 CMD_SERVE => return self.serve(),
                 CMD_BUILD => {
                     self.build = !self.build && self.active();
                     let _ = settings::change(|s| s.house |= self.build);
                 }
-                CMD_VISIT => {
-                    let Some(lan) = self.lan.as_ref().filter(|_| !self.away) else { return };
-                    lan.visit(who);
-                    self.find_exits(surroundings(&self.cat.brain, true, cursor(), self.scale).0);
-                    return self.cat.brain.depart();
-                }
-                CMD_CALL => return if let Some(l) = &self.lan { l.call() },
-                CMD_DISMISS => return if let Some(g) = self.guests.iter_mut().find(|g| g.owner == who) { g.cat.brain.depart() },
+                CMD_VISIT => return self.visit(who),
+                CMD_CALL => return if let Some(l) = &self.lan { for cat in 0..2 { if lan::status().cats[cat] == Some(who) { l.call(cat) } } },
+                CMD_DISMISS => return self.show_out(|g| g.who.0 == who),
                 CMD_QUIT => return PostQuitMessage(0),
                 // si no se puede guardar, el cambio vale hasta cerrar
                 id => { let _ = settings::change(|s| panel::choose(s, id)); }
@@ -1314,6 +1508,14 @@ impl App {
     }
 
     unsafe fn tray(&self, action: u32) { unsafe { self.notify(action, None) } }
+
+    /// Contestaron cuál es la última versión.
+    unsafe fn on_news(&mut self) {
+        self.next_news = Instant::now() + NEWS_EVERY;
+        let Some(v) = news::newer() else { return };
+        unsafe { self.announce(&format!("Hay una versión nueva: {}", news::text(v)), "Descárgala desde el menú o desde la ventana de personalización.") };
+        panel::refresh();
+    }
 
     /// Aviso de Windows junto al reloj.
     unsafe fn announce(&self, title: &str, text: &str) { unsafe { self.notify(NIM_MODIFY, Some((title, text))) } }
@@ -1352,6 +1554,7 @@ fn menu(cat: isize, set: &Settings, paused: bool, build: bool) {
         let check = |b: bool| if b { MF_CHECKED } else { 0 };
         add(m, 0, CMD_PANEL, "Personalizar…");
         SetMenuDefaultItem(m, CMD_PANEL as u32, 0);
+        if let Some(v) = news::newer() { add(m, 0, CMD_UPDATE, &format!("Descargar la versión {}", news::text(v))) }
         add(m, MF_SEPARATOR, 0, "");
         for (title, base, names) in panel::choices() {
             // DestroyMenu también libera los submenús

@@ -19,19 +19,22 @@ const STEP: f32 = 4.;
 /// Las patas se apoyan un poco dentro del suelo, no en su canto.
 const TREAD: f32 = 3.;
 
-pub const PIECES: usize = 9;
+/// Los dos de la casa y las visitas que caben.
+pub(super) const CATS: usize = 2 + crate::lan::GUESTS;
+
+pub const PIECES: usize = 10;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum Piece { Post, Tower, Hammock, Carton, Window, Lamp, Tank, Plant, Frame }
+pub enum Piece { Post, Tower, Hammock, Carton, Window, Lamp, Tank, Plant, Frame, Shelf }
 use Piece::*;
 
 impl Piece {
     /// El `.ini` las guarda por posición: una nueva va al final.
-    pub const ALL: [Piece; PIECES] = [Post, Tower, Hammock, Carton, Window, Lamp, Tank, Plant, Frame];
+    pub const ALL: [Piece; PIECES] = [Post, Tower, Hammock, Carton, Window, Lamp, Tank, Plant, Frame, Shelf];
 
     /// Dónde se pone el gato: desvío del centro del hueco y altura sobre el suelo.
     fn stand(self) -> Point {
-        match self { Post => (-20., TREAD), Tower => (0., 36.), Hammock => (0., 13.), Carton => (0., 9.), Window => (-10., 18.), Lamp => (-16., TREAD), Tank | Plant | Frame => (-20., TREAD) }
+        match self { Post => (-20., TREAD), Tower => (0., 36.), Hammock => (0., 13.), Carton => (0., 9.), Window => (-10., 18.), Lamp => (-16., TREAD), Tank | Plant | Frame | Shelf => (-20., TREAD) }
     }
 }
 
@@ -54,7 +57,7 @@ pub struct House {
     /// El monitor donde está, sin la barra de tareas.
     pub room: Area,
     /// Hueco que usa o al que va cada gato.
-    pub(super) guests: [Option<usize>; 2],
+    pub(super) guests: [Option<usize>; CATS],
     /// Un gato le dio al interruptor: la lámpara está al revés de lo que toca.
     pub flipped: bool,
     /// Huecos con el cuadro torcido de un zarpazo.
@@ -62,7 +65,7 @@ pub struct House {
 }
 
 impl House {
-    pub fn new(at: Point, design: Design, room: Area) -> Self { House { at, design, room, guests: [None; 2], flipped: false, crooked: [false; CELLS] } }
+    pub fn new(at: Point, design: Design, room: Area) -> Self { House { at, design, room, guests: [None; CATS], flipped: false, crooked: [false; CELLS] } }
 
     /// Altura del suelo del piso `floor`, donde se apoyan los pies.
     pub fn surface(&self, floor: usize) -> f32 { self.at.1 - BASE - floor as f32 * STORY }
@@ -87,11 +90,11 @@ impl House {
         Some((c.0 + dx, c.1 - h - FEET))
     }
 
-    /// Huecos con algo que hacer y sin otro gato. Cajas y peceras se usan de una en una: hay una sola ventana para cada dibujo que cambia.
+    /// Huecos con algo que hacer y sin otro gato. Cajas y peceras se usan de una en una y sin visitas: hay una sola ventana para cada dibujo que cambia.
     pub(super) fn vacant(&self, who: usize) -> Vec<(usize, Piece)> {
-        let other = self.guests[1 - who];
-        let taken = other.and_then(|c| self.piece(c)).filter(|p| matches!(p, Carton | Tank));
-        (0..CELLS).filter_map(|c| Some((c, self.piece(c)?))).filter(|(c, p)| Some(*c) != other && taken != Some(*p)).collect()
+        let others: Vec<usize> = (0..CATS).filter(|i| *i != who).filter_map(|i| self.guests[i]).collect();
+        let single = |p: Piece| matches!(p, Carton | Tank) && (who > 1 || others.iter().any(|c| self.piece(*c) == Some(p)));
+        (0..CELLS).filter_map(|c| Some((c, self.piece(c)?))).filter(|(c, p)| !others.contains(c) && !single(*p)).collect()
     }
 
     /// El gato en `p` está dentro o delante, también si solo pisa el suelo de abajo.
@@ -190,7 +193,7 @@ pub(super) mod tests {
 
     pub fn furnished(at: Point) -> House {
         House::new(at, Design { floors: 3, paint: [0; 3], sign: true,
-            cells: [Some(Carton), None, Some(Post), Some(Lamp), Some(Window), Some(Tower), None, Some(Hammock), Some(Tank), Some(Frame), None, Some(Plant)] }, ROOM)
+            cells: [Some(Carton), None, Some(Post), Some(Lamp), Some(Window), Some(Tower), None, Some(Hammock), Some(Tank), Some(Frame), Some(Shelf), Some(Plant)] }, ROOM)
     }
 
     #[test]

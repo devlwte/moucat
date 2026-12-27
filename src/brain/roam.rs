@@ -1,5 +1,5 @@
 //! Modo libre: el gato no sigue al puntero. Pasea por las ventanas, curiosea y a veces caza el puntero quieto.
-use super::{*, house::Piece::{self, Carton, Frame, Hammock, Lamp, Plant, Post, Tank, Tower, Window}, mind::{Mind, Now, Tastes, Want}};
+use super::{*, house::Piece::{self, Carton, Frame, Hammock, Lamp, Plant, Post, Shelf, Tank, Tower, Window}, mind::{Mind, Now, Tastes, Want}};
 
 /// Borde superior visible de una ventana, o el de la barra de tareas, en unidades lógicas.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -215,9 +215,22 @@ impl Brain {
         let next = if let Plan::Leap { .. } = self.roam.plan { self.roam.next } else { self.roam.plan };
         let cell = match next { Enter(c) | Plan::Use(c, ..) => Some(c), _ => self.hidden_in(self.home.house) };
         if let Some(h) = &mut self.home.house { h.guests[who] = cell }
+        if self.body.seat <= 0. { return }
+        let to = if let Go { spot: None, to, .. } = next { to } else { self.pos };
+        let bed = self.body.cushion(self.home.bed).is_some_and(|c| (c.0 - to.0).hypot(c.1 - to.1) < 5.);
+        let bowl = matches!(next, Go { then: Munch | Hungry, .. }) || matches!(self.anim, Munch | Hungry);
+        for (r, on) in self.home.right.iter_mut().zip([bed, bowl]) {
+            if on && r.is_none() { *r = Some(who) } else if !on && *r == Some(who) { *r = None }
+        }
     }
 
-    pub(super) fn who(&self) -> usize { (self.body.seat > 0.) as usize }
+    /// Tiene sitio en la cama (0) o en el plato (1).
+    pub(super) fn has_seat(&self, right: [Option<usize>; 2], thing: usize) -> bool { self.body.seat <= 0. || right[thing].is_none_or(|w| w == self.who()) }
+
+    pub fn who(&self) -> usize { if self.body.guest > 0 { 1 + self.body.guest } else { (self.body.seat > 0.) as usize } }
+
+    /// Llega de visita a esta casa, que ya tiene puesta en `home`.
+    pub fn call_on(&mut self, guest: usize, seat: f32) { self.body.call_on(&self.home, guest, seat) }
 
     /// Hueco de la caja en la que está metido: hay que dibujarle el frente por delante.
     /// Al saltar, desde que o hasta que está en lo más alto: ahí el frente aparece y desaparece sin que se note.
@@ -309,6 +322,7 @@ impl Brain {
         if self.anim != Sit || !matches!(self.roam.plan, Idle(_)) || self.since_key < 5. { return }
         // los regalos son para el primero
         if self.home.present.is_some() && self.who() == 0 { return self.start(Plan::Unwrap(0)) }
+        if !self.has_seat(self.home.right, 1) { return }
         if let Some((to, food)) = self.body.meal(&self.home) { self.start(Go { spot: None, to, then: if food { Munch } else { Hungry } }) }
     }
 
@@ -324,7 +338,7 @@ impl Brain {
         if let Some((cell, _)) = hammock && (self.home.bed.is_none() || self.roam.dice() < 0.4) {
             return Some(Enter(cell));
         }
-        self.body.cushion(self.home.bed).map(|to| Go { spot: None, to, then: Sleep })
+        self.body.cushion(self.home.bed).filter(|_| self.has_seat(self.home.right, 0)).map(|to| Go { spot: None, to, then: Sleep })
     }
 
     /// Mudaron la cama de sitio.
@@ -794,10 +808,11 @@ impl Brain {
                     Tank => 3. * TAP,
                     Plant => 7.,
                     Frame => 5.,
+                    Shelf => 8.,
                 };
                 r.mind.settle(piece);
                 r.plan = Plan::Use(cell, piece, 0., time);
-                self.dir = if matches!(piece, Post | Lamp | Tank | Frame) { 1 } else if piece == Plant { 0 } else { r.pick(&[1, 3]) };
+                self.dir = if matches!(piece, Post | Lamp | Tank | Frame | Shelf) { 1 } else if piece == Plant { 0 } else { r.pick(&[1, 3]) };
             }
             Plan::Use(cell, piece, t, end) => {
                 let Some(to) = self.home.house.filter(|h| h.piece(cell) == Some(piece)).and_then(|h| h.stand(cell)) else {
@@ -836,7 +851,7 @@ impl Brain {
                     Plant if t < 2.4 => self.set(Sniff),
                     // disimula después de darle a las hojas
                     Plant => self.set(Groom),
-                    Tank | Frame => {
+                    Tank | Frame | Shelf => {
                         self.dir = 1;
                         self.set(Sit);
                     }

@@ -4,7 +4,7 @@
 
 Moucat es un gato que vive en tu escritorio de Windows y acompaña al puntero. Maúlla cuando haces clic, golpea un teclado mientras escribes, baila con la música y se duerme si dejas el equipo quieto. Puedes tener uno o dos, ponerles nombre y armarles una casa.
 
-Ocupa unos 2 MB y no se conecta a internet. Si quieres, puede visitar a los gatos de otras personas de tu red.
+Ocupa unos 2 MB y no se conecta a internet, salvo que le pidas avisar de versiones nuevas. Si quieres, puede visitar a los gatos de otras personas de tu red.
 
 **[Descargar la última versión](https://github.com/devlwte/moucat/releases/latest)**
 
@@ -12,7 +12,7 @@ Ocupa unos 2 MB y no se conecta a internet. Si quieres, puede visitar a los gato
 
 ## Cómo empezar
 
-1. Descarga `Moucat-Setup-1.2.0.exe` y ábrelo.
+1. Descarga `Moucat-Setup-1.3.0.exe` y ábrelo.
 2. Elige si quieres un acceso directo en el escritorio y que el gato aparezca al iniciar Windows. No hacen falta permisos de administrador.
 3. Pulsa **Terminar**. El gato aparece junto al puntero y su cara sale en la bandeja, al lado del reloj.
 4. Haz clic izquierdo en esa cara para personalizarlo, o clic derecho para ver el menú.
@@ -22,8 +22,10 @@ Ocupa unos 2 MB y no se conecta a internet. Si quieres, puede visitar a los gato
 Windows puede mostrar «Windows protegió su PC», porque el instalador no lleva un certificado de pago. Si lo descargaste de esta página, pulsa **Más información** y luego **Ejecutar de todas formas**. En la página de descarga está la huella SHA-256 para comprobar el archivo:
 
 ```powershell
-Get-FileHash .\Moucat-Setup-1.2.0.exe
+Get-FileHash .\Moucat-Setup-1.3.0.exe
 ```
+
+Para enterarte de las versiones nuevas, enciende **Avisar de versiones nuevas** en la ventana de personalización: pregunta a GitHub una vez al día y te deja un botón para descargarla.
 
 Para actualizar, abre el instalador nuevo: cierra el gato, cambia el programa y conserva tus ajustes. Si usabas la versión 1.0.0, que no se instalaba, cierra el gato y copia tu `moucat.ini` a `%LOCALAPPDATA%\Programs\Moucat`.
 
@@ -53,6 +55,8 @@ De noche se pone un gorrito y se duerme antes. Con una aplicación a pantalla co
 
 ## Personalización
 
+Puedes estirar la ventana o maximizarla: todo crece con ella. La próxima vez se abre donde la dejaste y del mismo tamaño.
+
 ![Pestaña Aspecto](capturas/ventana-aspecto.png)
 
 Hay doce gatos, cinco opciones de accesorio, siete de collar y tres tamaños. Llega de cachorro y crece un poco cada día hasta los catorce; si lo prefieres adulto desde el principio, apaga «Crecer desde cachorro».
@@ -78,7 +82,7 @@ La bola de estambre, el plato y la cama se encienden en **Cosas y casa** y se ar
 
 ![Pestaña Cosas y casa](capturas/ventana-cosas.png)
 
-La casa tiene de uno a tres pisos, con cuatro huecos en cada uno. Los gatos usan todo lo que pongas: se afilan las uñas en el rascador, se esconden en la caja, miran los peces y encienden la lámpara.
+La casa tiene de uno a tres pisos, con cuatro huecos en cada uno. Los gatos usan todo lo que pongas: se afilan las uñas en el rascador, se esconden en la caja, miran los peces y encienden la lámpara. En la repisa quedan de recuerdo los últimos cuatro regalos que recibieron.
 
 ![La casa de día y de noche](capturas/casa.png)
 
@@ -99,17 +103,25 @@ En la pestaña **Mundo** puedes juntarte con la gente de tu misma red. Cada pers
 
 Para que tu gato salga, enciende el **Modo libre**. Visita a los demás cada pocos minutos, o cuando eliges a alguien y pulsas **Visitar**. Si le cambias el aspecto o el nombre mientras está fuera, allí también cambia al momento. Puedes llamarlo con **Que vuelva**, mandar una visita a su casa o bloquear a alguien. Caben tres visitas a la vez.
 
+Las visitas están como en su casa: comen de tu plato, duermen en tu cama, corren tras la bola y juegan entre ellas. De tu casa usan todo menos la caja y la pecera, donde solo cabe un gato. Si tienes un segundo gato, él también viaja, aunque el primero no esté en modo libre.
+
 El padre puede sacar a alguien del mundo con **Sacar**. Para que vuelva, sin elegir a nadie en la cuadrícula, pulsa **Readmitir** en ese mismo sitio.
 
 Los gatos juegan con las visitas, y así se hacen amigos: un corazón cuando ya se conocen, dos cuando son amigos y tres cuando son mejores amigos. Los amigos se visitan más a menudo y se saludan con mimos. Elige a alguien en la cuadrícula para ver cuántas veces han jugado.
 
 También puedes mandar regalos: elige a alguien y pulsa **Pescado**, **Estambre**, **Flor** o **Juguete**. A su gato le aparece una cajita, y va a abrirla. Si esa persona no está conectada, el regalo la espera y le llega cuando se conecte.
 
-El segundo gato, la casa y sus cosas no viajan.
+Tu gato también lleva mensajes. Elige a alguien, escribe hasta 60 letras en **Nota** y pulsa **Enviar nota**. Si tu gato ya está allí, el mensaje sale al momento encima de él, donde va su nombre. Si no, sale a llevarlo y lo enseña en cuanto entra en esa pantalla. Para eso hace falta el **Modo libre** o un segundo gato.
+
+![Una visita enseña la nota que trae](capturas/nota.png)
+
+La nota se queda a la vista hasta sumar 20 segundos de uso del equipo, así que no se pierde si no estás delante. Cada persona puede tener una pendiente; si está desconectada, tu gato se la lleva cuando vuelva.
 
 ## Privacidad
 
-Moucat no se conecta a internet. Solo usa tu red local si enciendes **Mundo de tu red**. Entonces manda, cifrado y solo a quienes tienen el código, tu nombre en el mundo, quién está en él y los datos de tu gato (aspecto, nombre, edad, gustos y cuánto ha jugado en cada visita) y los regalos que envías. Cada equipo firma lo que envía, así que nadie del mundo puede hacerse pasar por otro.
+Moucat solo se conecta a internet si enciendes **Avisar de versiones nuevas**: una vez al día pregunta a GitHub cuál es la última, sin enviar nada de ti ni de tu equipo. Como cualquier página que visitas, GitHub ve tu dirección de internet. La descarga la haces tú.
+
+Solo usa tu red local si enciendes **Mundo de tu red**. Entonces manda, cifrado y solo a quienes tienen el código, tu nombre en el mundo, quién está en él, los datos de tus gatos (aspecto, nombre, edad, gustos y cuánto han jugado en cada visita) y los regalos y notas que envías. Cada equipo firma lo que envía, así que nadie del mundo puede hacerse pasar por otro.
 
 Para reaccionar solo consulta lo imprescindible:
 
@@ -123,7 +135,7 @@ Las travesuras son dibujos. El gato no mueve tus archivos, tus ventanas ni el pu
 
 ## Consumo
 
-Medido durante 5 minutos con dos gatos en tamaño grande, el plato y la cama: 5,7 % de un núcleo de media y unos 9 MB de memoria propia (23 MB contando lo que comparte con Windows). Gasta algo más durante el primer minuto, mientras prepara los dibujos. Con un gato y dos visitas, en otra medición de 5 minutos, 8,9 % de media: 13 % los dos primeros minutos y cerca del 5 % los dos últimos.
+Medido durante 5 minutos con dos gatos en tamaño grande, el plato y la cama: 5,7 % de un núcleo de media y unos 9 MB de memoria propia (23 MB contando lo que comparte con Windows). Gasta algo más durante el primer minuto, mientras prepara los dibujos. Con un gato y dos visitas, en otra medición de 5 minutos, 8,9 % de media: 13 % los dos primeros minutos y cerca del 5 % los dos últimos. Con dos gatos, tres visitas, la casa de tres pisos y todas sus cosas, en minuto y medio nada más llegar, entre 21 y 24 % y hasta 16 MB.
 
 ## Preguntas frecuentes
 
@@ -133,7 +145,7 @@ Medido durante 5 minutos con dos gatos en tamaño grande, el plato y la cama: 5,
 
 **¿Dónde están mis ajustes?** En `moucat.ini`, dentro de `%LOCALAPPDATA%\Programs\Moucat`. Copia ese archivo si cambias de equipo.
 
-**No veo a los demás en mi mundo.** Tienen que estar en la misma red, con el mismo código y la misma versión, y con Moucat permitido en el cortafuegos de Windows. Para entrar por primera vez, el equipo del padre debe estar encendido. Las redes de invitados suelen impedir que los equipos se vean entre sí.
+**No veo a los demás en mi mundo.** Tienen que estar en la misma red, con el mismo código y la misma versión de Moucat, y con Moucat permitido en el cortafuegos de Windows. Para entrar por primera vez, el equipo del padre debe estar encendido. Las redes de invitados suelen impedir que los equipos se vean entre sí.
 
 **El gato no suena.** Los sonidos están en la carpeta `assets`, junto al programa. Si falta alguno, vuelve a pasar el instalador.
 

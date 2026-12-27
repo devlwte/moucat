@@ -7,9 +7,9 @@ mod house;
 mod mind;
 mod pair;
 mod roam;
-pub use home::{Ball, FULL, PRESENTS, RADIUS};
+pub use home::{Ball, FULL, Home, PRESENTS, RADIUS, SHELVED};
 pub use house::{BASE, CELL, CELLS, COLS, Design, FLOORS, HALF, House, Piece, ROOF, STORY};
-pub use pair::Pair;
+pub use pair::{Pair, take_turns};
 pub use mind::{NEWBORN, Tastes};
 pub use roam::{Edge, Spot};
 #[cfg(test)]

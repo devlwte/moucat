@@ -1,5 +1,5 @@
 //! Dibujo de la casa, sus piezas y el catálogo para armarla.
-use crate::{brain::{BASE, CELL, CELLS, COLS, Design, FLOORS, HALF, Piece, ROOF, STORY}, draw::{ACCENT, Cap, DARK, Far, Ink, PINK, SKY, V2, WHITE, face}, panel::{BG, CARD, Canvas, Font, LINE, PICKED, TEXT}, props::oval, settings::Name, skins::{Look, Rgb, hex}};
+use crate::{brain::{BASE, CELL, CELLS, COLS, Design, FLOORS, HALF, Piece, ROOF, SHELVED, STORY}, draw::{ACCENT, Cap, DARK, Far, Ink, PINK, SKY, V2, WHITE, face}, panel::{BG, CARD, Canvas, Font, LINE, PICKED, TEXT}, props::{oval, trinket}, settings::Name, skins::{Look, Rgb, hex}};
 use std::f32::consts::TAU;
 use Piece::*;
 
@@ -24,7 +24,7 @@ const CLAY: Rgb = hex(0xd9825b);
 const PLAQUE: Rgb = hex(0xfff3e2);
 
 pub fn name(p: Piece) -> &'static str {
-    match p { Post => "Rascador", Tower => "Torre", Hammock => "Hamaca", Carton => "Caja", Window => "Ventana", Lamp => "Lámpara", Tank => "Pecera", Plant => "Planta", Frame => "Cuadro" }
+    match p { Post => "Rascador", Tower => "Torre", Hammock => "Hamaca", Carton => "Caja", Window => "Ventana", Lamp => "Lámpara", Tank => "Pecera", Plant => "Planta", Frame => "Cuadro", Shelf => "Repisa" }
 }
 
 /// Lo que se ve de la casa en un momento dado.
@@ -38,12 +38,14 @@ pub struct View {
     pub crooked: [bool; CELLS],
     /// Los gatos que salen en los cuadros.
     pub pets: [Option<Look>; 2],
+    /// Regalos que se guardan en las repisas.
+    pub gifts: [Option<usize>; SHELVED],
 }
 
 impl View {
     /// Lo que cambia el catálogo: ni las piezas puestas ni la hora.
     pub fn plain(design: Design, pets: [Option<Look>; 2]) -> Self {
-        View { design: Design { cells: [None; _], ..design }, night: false, lit: false, build: false, hover: None, crooked: [false; _], pets }
+        View { design: Design { cells: [None; _], ..design }, night: false, lit: false, build: false, hover: None, crooked: [false; _], pets, gifts: [None; _] }
     }
 }
 
@@ -74,7 +76,7 @@ impl Portrait {
 }
 
 /// Cómo están las piezas al dibujarlas.
-struct Scene<'a> { night: bool, lit: bool, crooked: bool, portraits: &'a [Portrait] }
+struct Scene<'a> { night: bool, lit: bool, crooked: bool, portraits: &'a [Portrait], gifts: [Option<usize>; SHELVED] }
 
 fn shade(c: Rgb, k: f32) -> Rgb { c.map(|v| (v * k).min(1.)) }
 
@@ -243,6 +245,18 @@ fn piece(ink: &mut Ink, p: Piece, q: V2, cov: &impl Fn(f32) -> f32, at: &Scene) 
                 if inner < 0. { portrait.paint(ink, u / side + 0.5, (v - 1.) / side + 0.5) }
             }
         }
+        Shelf => {
+            for (row, y) in [-64., -36.].into_iter().enumerate() {
+                for x in [-12., 24.] { ink.over(shade(WOOD, 0.7), cov(Cap { a: [x, y + 2.], ra: 1.3, b: [x, y + 7.], rb: 0.9 }.dist(q))) }
+                ink.over(shade(WOOD, 0.75), cov(block(q, [6., y + 1.], 30., 2.6, 1.2)));
+                ink.over(shade(WOOD, 1.25), cov(block(q, [6., y + 0.4], 29., 1.4, 0.8)));
+                for (i, kind) in at.gifts[2 * row..].iter().take(2).enumerate() {
+                    let k = 0.8;
+                    let c = [-8. + 28. * i as f32, y - 10.];
+                    if let Some(kind) = kind { trinket(ink, *kind, [(q[0] - c[0]) / k, (q[1] - c[1]) / k], &|d| cov(d * k)) }
+                }
+            }
+        }
     }
 }
 
@@ -312,10 +326,11 @@ pub fn body(n: usize, v: &View) -> Vec<u32> {
 fn changes(a: &View, b: &View) -> [bool; CELLS] {
     let whole = (a.design.floors, a.design.paint, a.night, a.build, a.pets) != (b.design.floors, b.design.paint, b.night, b.build, b.pets)
         || a.night && a.lit != b.lit;
+    let shelf = |i: usize| a.gifts != b.gifts && b.design.cells[i] == Some(Shelf);
     // una lámpara encendida alumbra su piso entero
     let glows = |v: &View, i: usize| -> [bool; COLS] { std::array::from_fn(|c| v.lit && v.design.cells[i / COLS * COLS + c] == Some(Lamp)) };
     std::array::from_fn(|i| {
-        whole || (a.design.cells[i], a.crooked[i], a.hover == Some(i)) != (b.design.cells[i], b.crooked[i], b.hover == Some(i)) || glows(a, i) != glows(b, i)
+        whole || shelf(i) || (a.design.cells[i], a.crooked[i], a.hover == Some(i)) != (b.design.cells[i], b.crooked[i], b.hover == Some(i)) || glows(a, i) != glows(b, i)
     })
 }
 
@@ -364,7 +379,7 @@ pub fn update(px: &mut [u32], n: usize, v: &View, old: Option<&View>) {
                 ink.over(ACCENT, 0.7 * cov(plus));
             }
         }
-        if let Some(p) = v.design.cells[cell] { piece(ink, p, local, &cov, &Scene { night: v.night, lit: v.lit, crooked: v.crooked[cell], portraits: &portraits }) }
+        if let Some(p) = v.design.cells[cell] { piece(ink, p, local, &cov, &Scene { night: v.night, lit: v.lit, crooked: v.crooked[cell], portraits: &portraits, gifts: v.gifts }) }
     };
     for (i, out) in px.iter_mut().enumerate() {
         let q = [((i % n) as f32 + 0.5) / scale, ((i / n) as f32 + 0.5) / scale];
@@ -463,9 +478,9 @@ fn tile(n: usize, f: impl Fn(&mut Ink, V2, &dyn Fn(f32) -> f32)) -> Vec<u32> {
 }
 
 /// Una pieza suelta; `card`: sobre una tarjeta.
-pub fn single(n: usize, p: Piece, pets: [Option<Look>; 2], card: bool) -> Vec<u32> {
-    let portraits = Portrait::all(pets, n as f32 / 96.);
-    let at = Scene { night: false, lit: false, crooked: false, portraits: &portraits };
+pub fn single(n: usize, p: Piece, v: &View, card: bool) -> Vec<u32> {
+    let portraits = Portrait::all(v.pets, n as f32 / 96.);
+    let at = Scene { night: false, lit: false, crooked: false, portraits: &portraits, gifts: v.gifts };
     tile(n, |ink, q, cov| {
         if !card { return piece(ink, p, q, &cov, &at) }
         let edge = block(q, [0., -46.], 46., 47., 12.);
@@ -482,9 +497,9 @@ pub fn front(n: usize) -> Vec<u32> { tile(n, |ink, q, cov| carton_front(ink, q, 
 pub fn swim(n: usize, step: u32) -> Vec<u32> { tile(n, |ink, q, cov| water(ink, q, &cov, step)) }
 
 /// Ancho y alto del catálogo.
-pub const WIDE: f32 = 352.;
+pub const WIDE: f32 = 418.;
 pub const SHELF: f32 = 258.;
-const ROW: usize = 5;
+const ROW: usize = 6;
 
 /// Lo que se puede tocar en el catálogo.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -497,8 +512,8 @@ fn tools() -> Vec<(Tool, [f32; 4])> {
     for k in 0..PALETTES.len() {
         for i in 0..PAINTS { all.push((Tool::Paint(k, i), [58. + 25. * i as f32, 171. + 27. * k as f32, 24., 24.])) }
     }
-    for f in 1..=FLOORS { all.push((Tool::Floors(f), [190. + 50. * (f - 1) as f32, 172., 49., 28.])) }
-    all.push((Tool::Done, [190., 208., 149., 38.]));
+    for f in 1..=FLOORS { all.push((Tool::Floors(f), [256. + 50. * (f - 1) as f32, 172., 49., 28.])) }
+    all.push((Tool::Done, [256., 208., 149., 38.]));
     all
 }
 
@@ -520,7 +535,7 @@ pub fn shelf(n: usize, v: &View) -> Vec<u32> {
                     c.round(x, y, w, h, 9., LINE);
                     c.round(x + 1., y + 1., w - 2., h - 2., 8., CARD);
                     let m = (56. * scale) as usize;
-                    let px = single(m, p, v.pets, false);
+                    let px = single(m, p, v, false);
                     c.sprite(&px, m as i32, ((x + w / 2. - 28.) * scale) as i32, ((y + 1.) * scale) as i32);
                     c.text(name(p), small.0, TEXT, (at.0, at.1 + 57, at.2, 16), 1);
                 }
@@ -571,13 +586,13 @@ mod tests {
 
     fn furnished() -> Design {
         Design { floors: 3, paint: [0; 3], sign: true,
-            cells: [Some(Carton), Some(Post), None, Some(Lamp), Some(Window), Some(Hammock), Some(Tower), None, Some(Plant), Some(Frame), Some(Frame), Some(Tank)] }
+            cells: [Some(Carton), Some(Post), Some(Shelf), Some(Lamp), Some(Window), Some(Hammock), Some(Tower), None, Some(Plant), Some(Frame), Some(Frame), Some(Tank)] }
     }
 
-    /// Con `$HOUSE` guarda en crudo cinco casas y cuatro techos, de 684×684, y el catálogo, de 528×528.
+    /// Con `$HOUSE` guarda en crudo cinco casas y cuatro techos, de 684×684, y el catálogo, de 627×627.
     #[test]
     fn everything_fits_and_changes_show() {
-        let v = View { design: furnished(), ..View::plain(furnished(), PETS) };
+        let v = View { design: furnished(), gifts: [Some(2), Some(0), Some(3), Some(1)], ..View::plain(furnished(), PETS) };
         let mut crooked = [false; CELLS];
         crooked[9] = true;
         let two = [PETS[0], Some(Look { skin: 7, accessory: 2, collar: 3 })];
@@ -587,7 +602,7 @@ mod tests {
         let mut all: Vec<Vec<u32>> = views.iter().map(|v| body(n, v)).collect();
         let long = [Name::of("Michi Pérez Garc"), Name::of("Emperatriz Luna")];
         all.extend([roof(n, &v.design, &[Name::of("Kyra"), Name::of("")]), roof(n, &v.design, &long), roof(n, &build.design, &[Name::of(""); 2]),
-            roof(n, &Design { floors: 1, sign: false, ..v.design }, &long), shelf(528, &View::plain(v.design, PETS))]);
+            roof(n, &Design { floors: 1, sign: false, ..v.design }, &long), shelf(627, &View::plain(v.design, PETS))]);
         for (i, px) in all.iter().enumerate() {
             let n = px.len().isqrt();
             assert!((0..n).all(|j| [j, (n - 1) * n + j, j * n, j * n + n - 1].iter().all(|&e| px[e] >> 24 < 8)), "{i} cortado");
@@ -605,7 +620,7 @@ mod tests {
         let mut crooked = [false; CELLS];
         crooked[9] = true;
         let steps = [day, View { lit: true, ..day }, View { lit: true, design: moved, ..day }, View { crooked, ..day }, View { night: true, lit: true, ..day }, View { night: true, ..day },
-            View { build: true, hover: Some(4), ..day }, View { build: true, hover: Some(5), ..day }, View { pets: [PETS[0], None], ..day }, View { design: Design { floors: 2, ..day.design }, ..day }, day];
+            View { gifts: [Some(2), None, None, None], ..day }, View { build: true, hover: Some(4), ..day }, View { build: true, hover: Some(5), ..day }, View { pets: [PETS[0], None], ..day }, View { design: Design { floors: 2, ..day.design }, ..day }, day];
         let n = 228;
         let mut px = body(n, &day);
         for w in steps.windows(2) {
@@ -659,7 +674,7 @@ mod tests {
     #[test]
     fn fish_swim_in_place() {
         // la vuelta se cierra, y el agua que se mueve cae justo sobre la dibujada
-        let tank = single(144, Tank, PETS, false);
+        let tank = single(144, Tank, &View::plain(furnished(), PETS), false);
         assert_eq!(swim(144, 0), swim(144, SWIM));
         assert_ne!(swim(144, 0), swim(144, SWIM / 2));
         for (still, moving) in tank.iter().zip(swim(144, 0)) { assert!(moving >> 24 < 255 || *still == moving) }

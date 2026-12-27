@@ -73,8 +73,10 @@ impl Ball {
     }
 }
 
-/// Regalos distintos: pescado, estambre, flor y juguete.
+/// Regalos distintos: pescado, estambre, flor, juguete y nota.
 pub const PRESENTS: usize = 4;
+/// Los que caben en la repisa.
+pub const SHELVED: usize = 4;
 
 /// Regalo de otra persona, en su cajita.
 pub struct Present {
@@ -110,10 +112,18 @@ pub struct Home {
     pub room: Area,
     /// Veces que el usuario ha soltado la bola.
     throws: u32,
+    /// Quién ocupa el lado derecho de la cama y del plato: ahí caben el segundo gato o una visita, de uno en uno.
+    pub(super) right: [Option<usize>; 2],
 }
 
 impl Home {
-    pub fn new() -> Self { Home { ball: None, bowl: None, bed: None, house: None, present: None, food: FULL, room: (0., 0., 1920., 1080.), throws: 0 } }
+    pub fn new() -> Self { Home { ball: None, bowl: None, bed: None, house: None, present: None, food: FULL, room: (0., 0., 1920., 1080.), throws: 0, right: [None; 2] } }
+
+    /// El gato `who` ya no está: deja libre lo que ocupaba.
+    pub fn vacate(&mut self, who: usize) {
+        if let Some(h) = &mut self.house { h.guests[who] = None }
+        for r in &mut self.right { if *r == Some(who) { *r = None } }
+    }
 
     /// Hay que refrescar a menudo: la bola se mueve.
     pub fn lively(&self) -> bool { self.ball.as_ref().is_some_and(|b| !b.resting) }
@@ -148,13 +158,18 @@ pub struct Body {
     pub seat: f32,
     /// Le toca al otro gato ir por la bola.
     pub waits: bool,
+    /// Está de visita, y cuál de ellas es; 0 en su casa.
+    pub guest: usize,
     hunger: f32,
     beg_wait: f32,
     throws: u32,
 }
 
 impl Body {
-    pub fn new() -> Self { Body { stature: 1., seat: 0., waits: false, hunger: 0.6, beg_wait: 20., throws: 0 } }
+    pub fn new() -> Self { Body { stature: 1., seat: 0., waits: false, guest: 0, hunger: 0.6, beg_wait: 20., throws: 0 } }
+
+    /// De visita come al cabo de un rato, no nada más llegar, ni corre tras una bola lanzada antes.
+    pub(super) fn call_on(&mut self, home: &Home, guest: usize, seat: f32) { (self.guest, self.seat, self.hunger, self.throws) = (guest, seat, 0.48, home.throws) }
 
     pub(super) fn live(&mut self, dt: f32) {
         self.beg_wait -= dt;
