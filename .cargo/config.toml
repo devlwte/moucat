@@ -1,0 +1,3 @@
+# Sin esto haría falta tener instalado el paquete de Visual C++ para abrir el programa.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
