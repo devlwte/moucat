@@ -23,6 +23,8 @@ Cómo está hecho Moucat y qué conviene saber antes de cambiarlo.
 | `src/panel.rs` | Ventana de personalización, en su propio hilo |
 | `src/settings.rs` | Ajustes y su archivo `.ini` |
 | `src/sound.rs` | Lectura de los sonidos y reproducción |
+| `src/lan.rs` | Mundo de la red: quién está, quién entra, dónde anda cada gato, firma, cifrado y envío |
+| `src/tag.rs` | Nombre que llevan encima las visitas |
 | `src/volume.rs` | Avisos de cambio de volumen y de dispositivo de audio |
 | `src/trash.rs` | Aviso de elementos nuevos en la papelera |
 | `src/files.rs` | Detección de archivos bajo el puntero y del menú contextual |
@@ -40,6 +42,7 @@ Cómo está hecho Moucat y qué conviene saber antes de cambiarlo.
 - `ICONS=ruta.bmp`: guarda una hoja con los iconos de cada gato a 16, 24, 32 y 48 px.
 - `GROWN=0`: con `SHEET`, dibuja la hoja como cachorro; admite valores hasta 1.
 - `PROPS=ruta.raw`: guarda sus cosas en crudo, 192 × 192 BGRA cada una.
+- `GIFTS=ruta.raw`: guarda la cajita y los regalos en crudo, 144 × 144 BGRA cada uno.
 - `HOUSE=ruta.raw`: guarda en crudo, BGRA, cinco casas y cuatro techos de 684 × 684 y el catálogo de 528 × 528.
 - `PUNTOS="x,y x,y" cargo test puntos -- --ignored --nocapture`: dice si hay un archivo en esos puntos.
 
@@ -122,12 +125,46 @@ cortados por el borde o aspectos repetidos.
 - Los gatos apartan su hueco (`Brain::claim`) al decidir, no al llegar: los dos pueden elegir en el mismo cuadro.
 - En el `.ini`, las claves del segundo gato son las mismas terminadas en 2.
 - Hay una sola instancia. La segunda abre el panel de la primera y termina.
+- En la red, `Club` lleva las reglas sin red ni reloj, para poder probarlas con mensajes perdidos y equipos que se apagan.
+- De cada gato manda su dueño. Cada viaje lleva un número que siempre sube, y si alguien dice tener al gato con un viaje viejo,
+  el dueño le ordena quitarlo: así no quedan dos. Desaparece de una pantalla antes de aparecer en la otra; si en 2 s nadie
+  contesta, vuelve a entrar por donde salió.
+- Mientras está fuera, su dueño manda cómo es (`aspecto`) con cada saludo y en cuanto cambia algo, así que el aspecto, el nombre y
+  la edad se ven al momento en la otra pantalla.
+- Lo que aprende de visita no vuelve con él: ningún otro equipo puede cambiar los datos de un gato ajeno.
+- Los permisos los comprueba quien recibe. `Peer::open` solo sirve para no intentarlo en vano.
+- Del mundo (gente, sitios y nombre) solo se cree lo que firma su padre, y solo si el número de versión sube.
+- Los mensajes van por UDP al puerto 47632, cifrados con AES-GCM. La clave sale del código con 600 000 vueltas de PBKDF2, para
+  que no se pueda adivinar probando. Dentro van firmados con ECDSA P-256, y el identificador de cada equipo es la huella de su
+  clave pública: ni con el código se puede hablar en nombre de otro. Todo lo hace Windows: no hay dependencias nuevas.
+- La clave privada está en `moucat.key`, junto al `.ini`, cifrada para ese usuario de Windows. Copiada a otro equipo no sirve, y
+  ahí se crea otra.
+- Con «Mundo de tu red» apagado no se abre ningún puerto. Encendido, el hilo de red saluda cada 2 s.
+- Las visitas tienen su propio `Home` vacío: no usan la casa ni las cosas de quien las recibe.
+- Cada visita lleva su propio `Pair`, que juega con el primer gato o, si no está o anda ocupado, con el segundo. Al quitar una
+  visita hay que pasar por `send_off`: si no, quien jugaba con ella se queda esperándola.
+- Quien recibe cuenta los juegos y manda el total de la visita en cada saludo. El dueño suma solo lo que falta, así que un
+  mensaje perdido o repetido no cambia la cuenta, y nunca cree más de 12 por visita. Se guarda en `amigo`, por persona.
+- Los regalos los guarda quien los envía (`regalo_para`) hasta que el otro contesta que ya los tiene en su disco. Van de uno en
+  uno y con un número que siempre sube, así que repetir un mensaje no repite el regalo. Quien recibe los guarda en `regalo_de`
+  hasta que el gato abre la caja.
+- La cajita es `Home::present` y la abre `Plan::Unwrap`, también fuera del modo libre. Es solo para el primer gato.
+- Para probar varios equipos en uno: copias en carpetas distintas compiladas con `debug_assertions` y
+  `MOUCAT_PUERTOS="47801,47802,47803"` (el propio y los de los demás), con el mismo `mundo_codigo` en su `.ini`.
+- Para probar otra escala sin cambiar la de Windows: `MOUCAT_ESCALA=1.5`, también solo con `debug_assertions`. Si la ventana de
+  personalización no cabe en la pantalla, se dibuja más pequeña.
 
 ## Límites conocidos
 
-- La escala se toma del monitor principal. No se ha probado por encima de 100 % ni con varios monitores.
+- La escala se toma del monitor principal. Se probó simulada a 125, 150 y 200 %; falta en una pantalla con esa escala y con varios
+  monitores.
 - No se sube a ventanas maximizadas, sin barra de título normal o sin espacio encima.
 - En modo libre no reconoce los iconos del escritorio ni lo que hay dentro de las ventanas.
+- De visita, el gato no come ni usa las cosas de esa casa, y dos visitas no juegan entre sí. El segundo gato no viaja, y sus
+  juegos con las visitas no cuentan para la amistad.
+- Los avisos dependen de que Windows tenga encendidas las notificaciones. Con ellas apagadas, la única señal de que alguien pide
+  entrar está en la pestaña Mundo.
+- Pueden esperar 3 regalos por persona y 8 en total. Al cambiar de mundo se pierden los que no se han entregado.
 - Tras un fallo, el gato no se vuelve a abrir solo. Es a propósito: lo que debe volver es el puntero.
 - Si se cierran a la fuerza el gato y el guardián a la vez, el puntito queda hasta abrir el programa o
   cerrar sesión en Windows. Al abrirlo, el puntero vuelve y la opción de ocultarlo queda apagada.

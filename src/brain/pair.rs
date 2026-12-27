@@ -1,4 +1,4 @@
-//! Lo que hacen juntos los dos gatos: pelear en broma, mimarse, perseguirse y dormir pegados.
+//! Lo que hacen juntos dos gatos: pelear en broma, mimarse, perseguirse y dormir pegados.
 use super::{*, roam::{Area, Plan, Point, inside}};
 
 /// Separación entre dos adultos sentados frente a frente, y pegados.
@@ -24,12 +24,24 @@ enum Play { Paws, Cuddle, Tag }
 
 const LEGS: u32 = 6;
 
-pub struct Pair { wait: f32, time: f32, game: Option<Game>, last: Option<Play> }
+pub struct Pair {
+    wait: f32,
+    time: f32,
+    game: Option<Game>,
+    last: Option<Play>,
+    /// `b` viene de otro equipo: la bola y la cama no son suyas.
+    guest: bool,
+    /// La visita juega con el segundo gato de la casa y no con el primero.
+    second: bool,
+    /// Terminaron un juego sin que nada los interrumpiera.
+    done: bool,
+}
 
 /// Se turnan la bola para no correr uno encima del otro: va el más cercano y el otro la mira.
 fn take_turns(a: &mut Brain, b: &mut Brain) {
     let Some(ball) = a.home.ball.as_ref().map(|b| b.pos.0) else { return };
-    let both = a.has_playmate() && b.has_playmate();
+    // el que juega con una visita no corre tras la bola
+    let both = a.has_playmate() && b.has_playmate() && !a.together() && !b.together();
     // hace falta una ventaja clara para quitarle el turno al otro
     let nearer = (a.pos.0 - ball).abs() + if a.body.waits { 60. } else { 0. } <= (b.pos.0 - ball).abs() + if b.body.waits { 60. } else { 0. };
     (a.body.waits, b.body.waits) = (both && !nearer, both && nearer);
@@ -37,12 +49,38 @@ fn take_turns(a: &mut Brain, b: &mut Brain) {
 
 impl Pair {
     /// Al poco de conocerse ya se acercan.
-    pub fn new() -> Self { Pair { wait: 3., time: 0., game: None, last: None } }
+    pub fn new() -> Self { Pair { wait: 3., time: 0., game: None, last: None, guest: false, second: false, done: false } }
+
+    /// Con una visita. Si ya son amigos, lo primero es saludarse con mimos.
+    pub fn with_guest(friends: bool) -> Self { Pair { guest: true, game: None, last: friends.then_some(Play::Tag), ..Self::new() } }
+
+    /// Va después de `Brain::step` de todos. Juega con el primer gato y, si no está o anda ocupado, con el segundo.
+    /// Cada gato va con el monitor donde está. Devuelve si terminó un juego con el primero.
+    pub fn host(&mut self, first: (&mut Brain, Area), away: bool, second: Option<(&mut Brain, Area)>, guest: &mut Brain, dt: f32) -> bool {
+        if self.game.is_none() { self.second = second.as_ref().is_some_and(|s| away || !first.0.ready() && s.0.ready()) }
+        match second {
+            Some((s, area)) if self.second => {
+                // la casa la guarda el primero
+                std::mem::swap(&mut first.0.home, &mut s.home);
+                self.step(s, guest, dt, area);
+                std::mem::swap(&mut first.0.home, &mut s.home);
+            }
+            _ if !away && !self.second => self.step(first.0, guest, dt, first.1),
+            _ => if self.game.take().is_some() { guest.live_alone() },
+        }
+        std::mem::take(&mut self.done) && !self.second
+    }
+
+    /// La visita desaparece: a quien jugaba con ella hay que soltarlo.
+    pub fn part(&self, first: &mut Brain, second: Option<&mut Brain>) {
+        if self.game.is_none() { return }
+        if let Some(c) = if self.second { second } else { Some(first) } { c.stop_playing() }
+    }
 
     /// Va después de `Brain::step` de los dos. `b` siempre vive en modo libre.
     pub fn step(&mut self, a: &mut Brain, b: &mut Brain, dt: f32, area: Area) {
         self.wait -= dt;
-        if self.game.is_none() { take_turns(a, b) }
+        if self.game.is_none() && !self.guest { take_turns(a, b) }
         let Some(game) = self.game else { return self.propose(a, b, area) };
         // uno se fue: movieron el mouse, lanzaron la bola…
         if !a.together() || !b.together() || a.ball_calls() { return self.end(a, b) }
@@ -95,6 +133,7 @@ impl Pair {
                     licks.set(Groom);
                     purrs.set(Purr);
                 } else {
+                    self.done = true;
                     self.end(licks, purrs);
                 }
             }
@@ -140,7 +179,10 @@ impl Pair {
             Game::Rest => {
                 if a.anim != Dizzy { a.set(Purr) }
                 if b.anim != Dizzy { b.set(Purr) }
-                if self.time > 2.4 { self.end(a, b) }
+                if self.time > 2.4 {
+                    self.done = true;
+                    self.end(a, b);
+                }
             }
         }
     }
@@ -174,7 +216,7 @@ impl Pair {
             if sleeper.anim != Sleep || !other.free || !other.ready() { continue }
             // en la cama hay sitio para los dos; si no, se acurruca a su lado
             let in_bed = sleeper.body.cushion(bed).is_some_and(|c| (c.0 - sleeper.pos.0).hypot(c.1 - sleeper.pos.1) < 5.);
-            if aloft(sleeper) && !in_bed || aloft(other) { continue }
+            if aloft(sleeper) && !in_bed || aloft(other) || self.guest && in_bed { continue }
             let side = if other.pos.0 < sleeper.pos.0 && sleeper.pos.0 - CLOSE > area.0 + 30. || sleeper.pos.0 + CLOSE > area.2 - 30. { -CLOSE } else { CLOSE };
             let to = if in_bed { (sleeper.pos.0 - 2. * sleeper.body.seat, sleeper.pos.1) } else { (sleeper.pos.0 + side, sleeper.pos.1) };
             other.start(Plan::Go { spot: None, to, then: Sleep });
@@ -183,7 +225,7 @@ impl Pair {
         }
         if !a.ready() || !b.ready() || aloft(a) || aloft(b) { return }
         let plays: Vec<Play> = [Play::Paws, Play::Cuddle, Play::Tag].into_iter().filter(|p| Some(*p) != self.last).collect();
-        let play = b.roam.pick(&plays);
+        let play = if self.guest && self.last == Some(Play::Tag) { Play::Cuddle } else { b.roam.pick(&plays) };
         self.last = Some(play);
         a.start(Plan::Together);
         b.start(Plan::Together);
@@ -341,6 +383,58 @@ mod tests {
         a.home.let_go();
         for _ in 0..30 { tick(&mut a, &mut b, &mut p, (300., 300.)) }
         assert!(matches!((a.roam.plan, b.roam.plan), (Plan::Fetch(..), Plan::Fetch(..))), "{:?} {:?}", a.roam.plan, b.roam.plan);
+    }
+
+    /// Tres en casa, uno de visita: juega con quien puede y nadie se queda esperando a quien ya no está.
+    #[test]
+    fn a_guest_plays_with_whoever_is_there() {
+        for (free, away, with_second) in [(true, false, true), (false, false, true), (true, true, true), (true, false, false)] {
+            let (mut a, mut b, mut p) = two(free);
+            let mut g = Brain::new((1200., 600.));
+            g.set_free(true, 99);
+            (a.home.bed, a.home.ball, a.home.house) = (Some((1700., 1010.)), Some(Ball::new((800., 90.))), Some(house::tests::furnished((500., 1040.))));
+            let (mut visit, mut games, mut with_b) = (Pair::with_guest(true), 0, 0);
+            let mut first_play = None;
+            for i in 0..1200 * 60 {
+                let cur = if i % 3000 < 60 { (300. + (i % 1100) as f32, 400.) } else { a.last_cur.unwrap_or((300., 300.)) };
+                a.home.step(DT);
+                if !away { a.step(DT, cur, AREA) }
+                std::mem::swap(&mut a.home, &mut b.home);
+                b.step(DT, cur, AREA);
+                std::mem::swap(&mut a.home, &mut b.home);
+                if !away && with_second { p.step(&mut a, &mut b, DT, AREA) }
+                let old = g.pos;
+                g.step(DT, cur, AREA);
+                games += visit.host((&mut a, AREA), away, with_second.then_some((&mut b, AREA)), &mut g, DT) as u32;
+                assert!((g.pos.0 - old.0).hypot(g.pos.1 - old.1) < 12. || old.1 > 1100., "{:?}", g.roam.plan);
+                if first_play.is_none() { first_play = visit.game.and(visit.last) }
+                if visit.game.is_some() && visit.second { with_b += 1 }
+                assert_eq!(g.together(), visit.game.is_some());
+                let busy = [p.game.is_some() || visit.game.is_some() && !visit.second, p.game.is_some() || visit.game.is_some() && visit.second];
+                assert_eq!([a.together(), b.together()], busy, "libre {free} fuera {away}");
+            }
+            assert_eq!(first_play, Some(Play::Cuddle), "los amigos se saludan");
+            assert!(if away { games == 0 && with_b > 0 } else { games >= 4 }, "libre {free} fuera {away}: {games} {with_b}");
+        }
+    }
+
+    #[test]
+    fn nobody_waits_for_a_guest_who_left() {
+        let (mut a, _, _) = two(true);
+        let (mut g, mut p) = (Brain::new((1200., 600.)), Pair::with_guest(false));
+        g.set_free(true, 99);
+        while p.game.is_none() {
+            a.step(DT, (300., 300.), AREA);
+            g.step(DT, (300., 300.), AREA);
+            p.host((&mut a, AREA), false, None, &mut g, DT);
+        }
+        // se va el de casa
+        let mut other = Pair { ..p };
+        other.host((&mut a, AREA), true, None, &mut g, DT);
+        assert!(!g.together());
+        // se va la visita
+        p.part(&mut a, None);
+        assert!(!a.together());
     }
 
     #[test]

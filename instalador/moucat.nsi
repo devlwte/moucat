@@ -158,6 +158,7 @@ Section "Uninstall"
   ${If} ${FileExists} "$INSTDIR\moucat.ini"
   ${AndIf} ${Cmd} `MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "¿Borrar también los ajustes de tus gatos (nombres, edad, gustos y casa)?$\r$\n$\r$\nSi eliges No, los encontrarás al volver a instalar Moucat." /SD IDNO IDYES`
     Delete "$INSTDIR\moucat.ini"
+    Delete "$INSTDIR\moucat.key"
   ${EndIf}
   RMDir "$INSTDIR"
   DeleteRegKey HKCU "${CLAVE}"

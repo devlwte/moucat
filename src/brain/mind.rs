@@ -2,11 +2,11 @@
 use super::house::{PIECES, Piece};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum Want { Stroll, Explore, Amuse, Nap, Hunt, Follow, Gift, Zoom, Peek, Topple, Ball, House }
+pub enum Want { Stroll, Explore, Amuse, Nap, Hunt, Follow, Gift, Zoom, Peek, Topple, Ball, House, Visit }
 use Want::*;
 
-pub const WANTS: usize = 12;
-const ALL: [Want; WANTS] = [Stroll, Explore, Amuse, Nap, Hunt, Follow, Gift, Zoom, Peek, Topple, Ball, House];
+pub const WANTS: usize = 13;
+const ALL: [Want; WANTS] = [Stroll, Explore, Amuse, Nap, Hunt, Follow, Gift, Zoom, Peek, Topple, Ball, House, Visit];
 
 /// Cuánto le gusta cada cosa que hace y cada pieza de la casa, en tanto por ciento: 100 al nacer, entre 50 y 200.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -30,6 +30,8 @@ pub struct Now {
     pub ball: bool,
     /// Hay algo libre en la casa.
     pub house: bool,
+    /// Hay otro equipo al que cruzar y ya toca.
+    pub visit: bool,
 }
 
 pub struct Mind {
@@ -101,6 +103,7 @@ impl Mind {
                 Topple if now.windows => 0.9 * self.fun,
                 Ball if now.ball => 0.9 * self.fun,
                 House if now.house => 0.35 + 0.5 * self.curious,
+                Visit if now.visit => 0.4 + 0.6 * self.curious,
                 _ => 0.,
             };
             let novelty = match self.recent.iter().position(|r| *r == Some(w)) { Some(0) => 0.1, Some(1) => 0.4, Some(_) => 0.7, None => 1. };
@@ -116,7 +119,7 @@ impl Mind {
         match w {
             Zoom | Peek | Topple | Hunt | Ball => self.fun *= 0.35,
             Follow | Gift => self.love *= 0.25,
-            Explore | Stroll | House => self.curious *= 0.4,
+            Explore | Stroll | House | Visit => self.curious *= 0.4,
             Amuse => self.fun *= 0.8,
             Nap => {}
         }
@@ -145,7 +148,7 @@ impl Mind {
 mod tests {
     use super::*;
 
-    const NOW: Now = Now { windows: true, company: true, follow: true, ball: true, house: true };
+    const NOW: Now = Now { windows: true, company: true, follow: true, ball: true, house: true, visit: false };
 
     /// Vive `n` decisiones de 15 s y cuenta cuántas veces hace cada cosa.
     fn count(m: &mut Mind, n: usize, now: &Now, mut after: impl FnMut(&mut Mind, Want)) -> Vec<Want> {
@@ -164,7 +167,7 @@ mod tests {
     #[test]
     fn does_a_bit_of_everything_without_repeating() {
         let seen = count(&mut Mind::new(NEWBORN), 1000, &NOW, |_, _| {});
-        for w in ALL { if w != Hunt { assert!(times(&seen, w) > 10, "{w:?}: {}", times(&seen, w)) } }
+        for w in ALL { if !matches!(w, Hunt | Visit) { assert!(times(&seen, w) > 10, "{w:?}: {}", times(&seen, w)) } }
         let repeats = seen.windows(2).filter(|p| p[0] == p[1]).count();
         assert!(repeats < 30, "{repeats}");
         // seguir al puntero es algo de vez en cuando
@@ -184,7 +187,7 @@ mod tests {
 
     #[test]
     fn leaves_you_alone_while_you_write() {
-        let now = Now { windows: false, company: false, follow: true, ball: false, house: false };
+        let now = Now { windows: false, company: false, follow: true, ball: false, house: false, visit: false };
         let seen = count(&mut Mind::new(NEWBORN), 300, &now, |_, _| {});
         for w in [Follow, Gift, Zoom, Explore, Topple, Ball] { assert_eq!(times(&seen, w), 0, "{w:?}") }
     }

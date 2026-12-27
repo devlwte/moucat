@@ -1,6 +1,6 @@
 [package]
 name = "moucat"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 authors = ["KyrnForge (devlwte)"]
 description = "Gato de escritorio para Windows que acompaña al puntero"
@@ -11,7 +11,7 @@ repository = "https://github.com/devlwte/moucat"
 windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_UI_Accessibility", "Win32_System_Ole", "Win32_System_Com_StructuredStorage", "Win32_System_Variant"] }
 windows-core = "0.101.0"
 windows-sys = { version = "0.101.0", features = [
-  "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_Security", "Win32_Storage_Compression", "Win32_Storage_FileSystem",
+  "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_NetworkManagement_IpHelper", "Win32_Security", "Win32_Security_Cryptography", "Win32_Storage_Compression", "Win32_Storage_FileSystem",
   "Win32_System_DataExchange", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_SystemInformation",
   "Win32_System_Threading",
   "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",

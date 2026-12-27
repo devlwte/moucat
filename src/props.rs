@@ -11,26 +11,28 @@ pub const CLASS: &str = "MoucatProp";
 const FOOD: Rgb = [0.62, 0.38, 0.20];
 const CREAM: Rgb = [1., 0.93, 0.84];
 const LILAC: Rgb = [0.62, 0.56, 0.86];
+const LEAF: Rgb = [0.36, 0.66, 0.40];
+const FELT: Rgb = [0.62, 0.64, 0.70];
 /// Píxeles que hay que mover el mouse para que sea arrastrar y no un clic.
 const DRAG: i32 = 5;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Kind { House, Roof, Fish, Bed, Bowl, Yarn, Shelf, Front, Loose }
+pub enum Kind { House, Roof, Fish, Bed, Bowl, Gift, Yarn, Shelf, Front, Loose }
 
 impl Kind {
     /// De abajo arriba. `Fish` son los peces de la pecera que mira un gato; `Front` va delante de los gatos; `Loose` es la pieza que se lleva en la mano.
-    pub const ALL: [Kind; 9] = [House, Roof, Fish, Bed, Bowl, Yarn, Shelf, Front, Loose];
+    pub const ALL: [Kind; 10] = [House, Roof, Fish, Bed, Bowl, Gift, Yarn, Shelf, Front, Loose];
 
-    fn side(self) -> f32 { match self { House | Roof => house::SIDE, Shelf => house::WIDE, Fish | Bed | Front | Loose => 96., Bowl => 64., Yarn => 32. } }
+    fn side(self) -> f32 { match self { House | Roof => house::SIDE, Shelf => house::WIDE, Fish | Bed | Front | Loose => 96., Bowl => 64., Gift => 72., Yarn => 32. } }
 
     /// Punto del cuadro que corresponde a su posición: donde se apoya, o el centro de la bola.
-    fn anchor(self) -> V2 { match self { Bed => [48., 60.], Bowl => [32., 50.], Yarn => [16., 16.], House | Roof => house::ANCHOR, Shelf => [house::WIDE / 2., 0.], Fish | Front => [48., 94.], Loose => [48., 48.] } }
+    fn anchor(self) -> V2 { match self { Bed => [48., 60.], Bowl => [32., 50.], Gift => [18., 66.], Yarn => [16., 16.], House | Roof => house::ANCHOR, Shelf => [house::WIDE / 2., 0.], Fish | Front => [48., 94.], Loose => [48., 48.] } }
 }
 
 /// Lo que decide el dibujo de cada cosa.
 #[derive(Clone, Copy, PartialEq)]
 pub enum State {
-    /// Raciones del plato, giro de la bola o paso de los peces.
+    /// Raciones del plato, giro de la bola, paso de los peces o `gift_state`.
     Count(u32),
     House(View),
     Roof(Design, [Name; 2]),
@@ -65,7 +67,7 @@ impl Props {
             let inst = GetModuleHandleW(null());
             // registrarla otra vez falla sin consecuencias
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(DefWindowProcW), hInstance: inst, lpszClassName: w!("MoucatProp"), hCursor: LoadCursorW(null_mut(), IDC_HAND), ..std::mem::zeroed() });
-            let through = if matches!(kind, House | Fish | Front | Loose) { WS_EX_TRANSPARENT } else { 0 };
+            let through = if matches!(kind, House | Fish | Front | Loose | Gift) { WS_EX_TRANSPARENT } else { 0 };
             let hwnd = CreateWindowExW(through | WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("MoucatProp"), null(), WS_POPUP,
                 0, 0, 1, 1, null_mut(), null_mut(), inst, null());
             if hwnd.is_null() { return false }
@@ -162,6 +164,8 @@ impl Props {
 const TURNS: f32 = 24.;
 pub fn turn_state(turn: f32) -> u32 { (turn / TAU * TURNS).round().rem_euclid(TURNS) as u32 }
 
+pub fn gift_state(kind: usize, stage: u32) -> u32 { 3 * kind as u32 + stage }
+
 pub fn oval(q: V2, c: V2, rx: f32, ry: f32) -> f32 {
     let (x, y) = (q[0] - c[0], q[1] - c[1]);
     let k = (x / rx).far(y / ry);
@@ -226,6 +230,75 @@ fn render(kind: Kind, n: usize, state: State) -> Vec<u32> {
                     }
                 }
             }
+            Gift => {
+                let (item, stage) = (state / 3, state % 3);
+                let slab = |x: f32, y: f32, w: f32, h: f32, r: f32| {
+                    let (dx, dy) = ((q[0] - x).abs() - w + r, (q[1] - y).abs() - h + r);
+                    dx.max(0.).hypot(dy.max(0.)) + dx.max(dy).min(0.) - r
+                };
+                let body = slab(51., 55., 14., 11., 2.5);
+                let bow = (oval(q, [45.5, 32.5], 5.5, 3.6).abs() - 1.2).min(oval(q, [56.5, 32.5], 5.5, 3.6).abs() - 1.2).min(oval(q, [51., 34.], 2.4, 2.4));
+                // abierta, la tapa queda apoyada detrás
+                let lid = if stage == 0 { slab(51., 41., 16.5, 4.5, 2.) } else { Cap { a: [40., 40.], ra: 3.2, b: [63., 26.], rb: 3.2 }.dist(q) };
+                let all = if stage == 0 { body.min(lid).min(bow) } else { body.min(lid) };
+                ink.over(WHITE, cov(all - 2.));
+                if stage > 0 {
+                    ink.over(shade(LILAC, 0.86), cov(lid));
+                    ink.over(ACCENT, cov((((q[0] - 51.5) * 0.854 - (q[1] - 33.) * 0.52).abs() - 2.4).max(lid)));
+                }
+                ink.over(LILAC, cov(body));
+                ink.over(ACCENT, cov(((q[0] - 51.).abs() - 2.4).max(body)));
+                if stage == 0 {
+                    ink.over(shade(LILAC, 0.86), cov(lid));
+                    ink.over(ACCENT, cov(((q[0] - 51.).abs() - 2.4).max(lid).min(bow)));
+                } else {
+                    ink.over(shade(LILAC, 0.45), cov(oval(q, [51., 45.], 12.5, 3.)));
+                }
+                if stage == 1 {
+                    let (x, y) = (q[0] - 18., q[1] - 56.);
+                    match item {
+                        0 => {
+                            let fins = Cap { a: [-7., 0.], ra: 0.8, b: [-12., -4.], rb: 1.8 }.dist([x, y]).min(Cap { a: [-7., 0.], ra: 0.8, b: [-12., 4.], rb: 1.8 }.dist([x, y]));
+                            let d = oval([x, y], [1., 0.], 10., 5.5).min(fins);
+                            ink.over(WHITE, cov(d - 2.));
+                            ink.over(SKY, cov(d));
+                            ink.over(shade(SKY, 0.6), cov(((x - 2.5).abs() - 0.7).max(y.abs() - 3.6)));
+                            ink.over(DARK, cov((x - 6.5).hypot(y + 1.2) - 1.2));
+                        }
+                        1 => {
+                            let d = x.hypot(y) - 9.;
+                            ink.over(WHITE, cov(d - 2.));
+                            ink.over(PINK, cov(d));
+                            for i in 0..3 {
+                                ink.over(shade(PINK, 0.72), cov((((x + 11.).hypot(y + 3.) - 8. - 3.4 * i as f32).abs() - 0.6).max(d + 0.8)));
+                                ink.over(ACCENT, cov((((x - 3.).hypot(y - 11.) - 7. - 3.4 * i as f32).abs() - 0.6).max(d + 0.8)));
+                            }
+                        }
+                        2 => {
+                            let stem = Cap { a: [0., 8.], ra: 1.1, b: [0., -4.], rb: 1.1 }.dist([x, y]).min(oval([x, y], [4.5, 3.5], 4.2, 1.9));
+                            let petals = (0..5).fold(1e3f32, |d, i| {
+                                let (s, c) = (i as f32 * TAU / 5. - TAU / 4.).sin_cos();
+                                d.min((x - 5.2 * c).hypot(y + 5. - 5.2 * s) - 3.8)
+                            });
+                            ink.over(WHITE, cov(stem.min(petals) - 2.));
+                            ink.over(LEAF, cov(stem));
+                            ink.over(ACCENT, cov(petals));
+                            ink.over(CREAM, cov(x.hypot(y + 5.) - 3.));
+                        }
+                        _ => {
+                            let tail = Cap { a: [-8., 5.], ra: 0.9, b: [-14., 1.], rb: 0.7 }.dist([x, y]);
+                            let ear = (x - 3.).hypot(y + 3.5) - 3.6;
+                            let d = oval([x, y], [0., 2.], 10.5, 6.5).min(ear);
+                            ink.over(WHITE, cov(d.min(tail) - 2.));
+                            ink.over(PINK, cov(tail));
+                            ink.over(FELT, cov(d));
+                            ink.over(PINK, cov(ear + 1.4));
+                            ink.over(DARK, cov((x - 7.).hypot(y - 0.6) - 1.));
+                            ink.over(PINK, cov((x - 10.2).hypot(y - 2.4) - 1.2));
+                        }
+                    }
+                }
+            }
             Yarn => {
                 let (x, y) = (q[0] - 16., q[1] - 16.);
                 let d = x.hypot(y) - RADIUS;
@@ -264,6 +337,15 @@ mod tests {
             assert!((0..n).all(|j| [j, (n - 1) * n + j, j * n, j * n + n - 1].iter().all(|&e| px[e] >> 24 < 8)), "{i} cortado");
             assert!(all[..i].iter().all(|other| other != px), "{i} repetido");
         }
+        // cerrada es igual para todos: no se sabe qué trae
+        let n = 144;
+        let gifts: Vec<Vec<u32>> = [0, 1, 4, 7, 10, 2].iter().map(|&s| render(Gift, n, State::Count(s))).collect();
+        for (i, px) in gifts.iter().enumerate() {
+            assert!((0..n).all(|j| [j, (n - 1) * n + j, j * n, j * n + n - 1].iter().all(|&e| px[e] >> 24 < 8)), "regalo {i} cortado");
+            assert!(gifts[..i].iter().all(|other| other != px), "regalo {i} repetido");
+        }
+        assert!((1..4).all(|k| render(Gift, n, State::Count(gift_state(k, 0))) == gifts[0]));
+        if let Ok(path) = std::env::var("GIFTS") { std::fs::write(path, gifts.concat().iter().flat_map(|p| p.to_le_bytes()).collect::<Vec<_>>()).unwrap() }
         assert_eq!((turn_state(-0.01), turn_state(TAU), turn_state(TAU / 2.)), (0, 0, 12));
         if let Ok(path) = std::env::var("PROPS") { std::fs::write(path, all.concat().iter().flat_map(|p| p.to_le_bytes()).collect::<Vec<_>>()).unwrap() }
     }

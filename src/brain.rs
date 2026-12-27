@@ -7,11 +7,11 @@ mod house;
 mod mind;
 mod pair;
 mod roam;
-pub use home::{Ball, FULL, RADIUS};
+pub use home::{Ball, FULL, PRESENTS, RADIUS};
 pub use house::{BASE, CELL, CELLS, COLS, Design, FLOORS, HALF, House, Piece, ROOF, STORY};
 pub use pair::Pair;
 pub use mind::{NEWBORN, Tastes};
-pub use roam::Spot;
+pub use roam::{Edge, Spot};
 #[cfg(test)]
 pub use roam::HOP;
 
@@ -128,6 +128,10 @@ pub struct Brain {
     meow_wait: f32,
     /// Modo libre: hace su vida en vez de seguir al puntero.
     free: bool,
+    /// Lados de la pantalla que dan a otro equipo, en el orden de `Edge`.
+    pub exits: [bool; 4],
+    /// Acaba de salir de la pantalla: por qué lado y a qué fracción de su largo.
+    pub left: Option<(Edge, f32)>,
     roam: roam::Roam,
     /// Con dos gatos, la casa pasa de uno a otro según a quién le toca pensar.
     pub home: home::Home,
@@ -138,7 +142,7 @@ impl Brain {
     pub fn new(pos: (f32, f32)) -> Self {
         Brain { pos, anim: Sit, dir: 3, cue: None, carrying: false, perch: None, t: 0., idle: 0., curl_left: 0., shake: Shake::default(),
             goal: 0., since_key: 9., ear: Ear::default(), plays: 0, next_play: 0, last_cur: None, stroked: 0., pet_left: 0., stay: 0.,
-            ledge: None, climbed: None, sleepy: false, worked: 0., meow_wait: 25., free: false, roam: roam::Roam::new(NEWBORN), home: home::Home::new(), body: home::Body::new() }
+            ledge: None, climbed: None, sleepy: false, worked: 0., meow_wait: 25., free: false, exits: [false; 4], left: None, roam: roam::Roam::new(NEWBORN), home: home::Home::new(), body: home::Body::new() }
     }
 
     pub fn frame(&self) -> u32 {
@@ -269,8 +273,8 @@ impl Brain {
                 true
             }
             SwatL | SwatR | SwatBoth | Dizzy | Purr | Stretch | Meow | Eat | Catch | Tired | Cheer | Rest if self.t < dur => {
-                // jugando con la bola o con el otro gato, ya mira a donde debe
-                if self.t <= dt && !self.has_playmate() { self.face(cur.0) }
+                // con un regalo, la bola o el otro gato, ya mira a donde debe
+                if self.t <= dt && !self.has_playmate() && !self.unwrapping() { self.face(cur.0) }
                 true
             }
             Curl => {

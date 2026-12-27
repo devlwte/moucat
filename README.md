@@ -4,7 +4,7 @@
 
 Moucat es un gato que vive en tu escritorio de Windows y acompaña al puntero. Maúlla cuando haces clic, golpea un teclado mientras escribes, baila con la música y se duerme si dejas el equipo quieto. Puedes tener uno o dos, ponerles nombre y armarles una casa.
 
-Ocupa unos 2 MB y no se conecta a internet.
+Ocupa unos 2 MB y no se conecta a internet. Si quieres, puede visitar a los gatos de otras personas de tu red.
 
 **[Descargar la última versión](https://github.com/devlwte/moucat/releases/latest)**
 
@@ -12,7 +12,7 @@ Ocupa unos 2 MB y no se conecta a internet.
 
 ## Cómo empezar
 
-1. Descarga `Moucat-Setup-1.1.0.exe` y ábrelo.
+1. Descarga `Moucat-Setup-1.2.0.exe` y ábrelo.
 2. Elige si quieres un acceso directo en el escritorio y que el gato aparezca al iniciar Windows. No hacen falta permisos de administrador.
 3. Pulsa **Terminar**. El gato aparece junto al puntero y su cara sale en la bandeja, al lado del reloj.
 4. Haz clic izquierdo en esa cara para personalizarlo, o clic derecho para ver el menú.
@@ -22,7 +22,7 @@ Ocupa unos 2 MB y no se conecta a internet.
 Windows puede mostrar «Windows protegió su PC», porque el instalador no lleva un certificado de pago. Si lo descargaste de esta página, pulsa **Más información** y luego **Ejecutar de todas formas**. En la página de descarga está la huella SHA-256 para comprobar el archivo:
 
 ```powershell
-Get-FileHash .\Moucat-Setup-1.1.0.exe
+Get-FileHash .\Moucat-Setup-1.2.0.exe
 ```
 
 Para actualizar, abre el instalador nuevo: cierra el gato, cambia el programa y conserva tus ajustes. Si usabas la versión 1.0.0, que no se instalaba, cierra el gato y copia tu `moucat.ini` a `%LOCALAPPDATA%\Programs\Moucat`.
@@ -86,9 +86,30 @@ Para decorarla, pulsa **Armar casa**, arrastra las piezas del catálogo a los hu
 
 ![Catálogo de piezas](capturas/catalogo.png)
 
+## Visitas entre gatos
+
+En la pestaña **Mundo** puedes juntarte con la gente de tu misma red. Cada persona conserva su gato, y los gatos se visitan: si el tuyo sale por la derecha de tu pantalla, entra por la izquierda de la otra, a la misma altura y con su nombre encima.
+
+1. Enciende **Mundo de tu red**. Si Windows pregunta, permite el acceso en redes privadas. Eso crea tu mundo y te hace su padre.
+2. Dale el código a quien quieras invitar. Esa persona enciende su mundo y lo escribe en **Código**.
+3. Coloca a cada quien donde está de verdad: elige a la persona y luego un hueco de la cuadrícula. Así cada gato sale por el lado correcto.
+4. Elige quién puede entrar en tu pantalla: **Todos**, **Con permiso** o **Nadie**. Con permiso, Moucat te avisa cuando llega alguien nuevo y tú decides. Si tienes apagadas las notificaciones de Windows, míralo en esta pestaña.
+
+Para que tu gato salga, enciende el **Modo libre**. Visita a los demás cada pocos minutos, o cuando eliges a alguien y pulsas **Visitar**. Si le cambias el aspecto o el nombre mientras está fuera, allí también cambia al momento. Puedes llamarlo con **Que vuelva**, mandar una visita a su casa o bloquear a alguien. Caben tres visitas a la vez.
+
+El padre puede sacar a alguien del mundo con **Sacar**. Para que vuelva, sin elegir a nadie en la cuadrícula, pulsa **Readmitir** en ese mismo sitio.
+
+Los gatos juegan con las visitas, y así se hacen amigos: un corazón cuando ya se conocen, dos cuando son amigos y tres cuando son mejores amigos. Los amigos se visitan más a menudo y se saludan con mimos. Elige a alguien en la cuadrícula para ver cuántas veces han jugado.
+
+También puedes mandar regalos: elige a alguien y pulsa **Pescado**, **Estambre**, **Flor** o **Juguete**. A su gato le aparece una cajita, y va a abrirla. Si esa persona no está conectada, el regalo la espera y le llega cuando se conecte.
+
+El segundo gato, la casa y sus cosas no viajan.
+
 ## Privacidad
 
-Moucat no usa la red. Para reaccionar solo consulta lo imprescindible:
+Moucat no se conecta a internet. Solo usa tu red local si enciendes **Mundo de tu red**. Entonces manda, cifrado y solo a quienes tienen el código, tu nombre en el mundo, quién está en él y los datos de tu gato (aspecto, nombre, edad, gustos y cuánto ha jugado en cada visita) y los regalos que envías. Cada equipo firma lo que envía, así que nadie del mundo puede hacerse pasar por otro.
+
+Para reaccionar solo consulta lo imprescindible:
 
 - **Teclado:** sabe que se pulsó una tecla, no cuál.
 - **Portapapeles:** recibe el aviso de que copiaste algo, sin leerlo.
@@ -100,7 +121,7 @@ Las travesuras son dibujos. El gato no mueve tus archivos, tus ventanas ni el pu
 
 ## Consumo
 
-Medido durante 5 minutos con dos gatos en tamaño grande, el plato y la cama: 5,7 % de un núcleo de media y unos 9 MB de memoria propia (23 MB contando lo que comparte con Windows). Gasta algo más durante el primer minuto, mientras prepara los dibujos.
+Medido durante 5 minutos con dos gatos en tamaño grande, el plato y la cama: 5,7 % de un núcleo de media y unos 9 MB de memoria propia (23 MB contando lo que comparte con Windows). Gasta algo más durante el primer minuto, mientras prepara los dibujos. Con un gato y dos visitas, en otra medición de 5 minutos, 8,9 % de media: 13 % los dos primeros minutos y cerca del 5 % los dos últimos.
 
 ## Preguntas frecuentes
 
@@ -110,9 +131,11 @@ Medido durante 5 minutos con dos gatos en tamaño grande, el plato y la cama: 5,
 
 **¿Dónde están mis ajustes?** En `moucat.ini`, dentro de `%LOCALAPPDATA%\Programs\Moucat`. Copia ese archivo si cambias de equipo.
 
+**No veo a los demás en mi mundo.** Tienen que estar en la misma red, con el mismo código y la misma versión, y con Moucat permitido en el cortafuegos de Windows. Para entrar por primera vez, el equipo del padre debe estar encendido. Las redes de invitados suelen impedir que los equipos se vean entre sí.
+
 **El gato no suena.** Los sonidos están en la carpeta `assets`, junto al programa. Si falta alguno, vuelve a pasar el instalador.
 
-**Lo quiero en otra pantalla o con otra escala.** El tamaño se calcula con la escala del monitor principal. Con varios monitores o con más de 100 % de escala todavía no se ha probado; si algo se ve mal, cuéntalo en [Issues](https://github.com/devlwte/moucat/issues).
+**Lo quiero en otra pantalla o con otra escala.** El tamaño se calcula con la escala del monitor principal. Con varios monitores todavía no se ha probado; si algo se ve mal, cuéntalo en [Issues](https://github.com/devlwte/moucat/issues).
 
 ## Compilar
 

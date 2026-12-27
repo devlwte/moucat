@@ -5,6 +5,27 @@ use super::{*, house::Piece::{self, Carton, Frame, Hammock, Lamp, Plant, Post, T
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Spot { pub id: isize, pub left: f32, pub right: f32, pub y: f32 }
 
+/// Lado de la pantalla.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Edge { Left, Top, Right, Bottom }
+
+impl Edge {
+    pub const ALL: [Edge; 4] = [Edge::Left, Edge::Top, Edge::Right, Edge::Bottom];
+
+    pub fn opposite(self) -> Edge { Edge::ALL[(self as usize + 2) % 4] }
+
+    /// Punto a la fracción `at` del lado, y `out` más afuera; en negativo, hacia dentro.
+    fn point(self, at: f32, out: f32, a: Area) -> Point {
+        let (x, y) = (a.0 + (a.2 - a.0) * at, a.1 + (a.3 - a.1) * at);
+        match self { Edge::Left => (a.0 - out, y), Edge::Top => (x, a.1 - out), Edge::Right => (a.2 + out, y), Edge::Bottom => (x, a.3 + out) }
+    }
+
+    fn fraction(self, p: Point, a: Area) -> f32 {
+        let f = match self { Edge::Left | Edge::Right => (p.1 - a.1) / (a.3 - a.1), _ => (p.0 - a.0) / (a.2 - a.0) };
+        f.clamp(0., 1.)
+    }
+}
+
 pub(super) type Point = (f32, f32);
 pub(super) type Area = (f32, f32, f32, f32);
 
@@ -50,6 +71,10 @@ pub(super) enum Plan {
     Enter(usize),
     /// Usa la pieza de ese hueco: segundos que lleva y hasta cuándo.
     Use(usize, Piece, f32, f32),
+    /// Sale por ese lado hacia otro equipo; `true` cuando ya está en el borde.
+    Depart(Edge, bool),
+    /// Abre un regalo; lo que ya ha hecho con él, o 0 de camino.
+    Unwrap(usize),
     /// Está con el otro gato: lo lleva `Pair`.
     Together,
 }
@@ -59,6 +84,10 @@ use Plan::{Act, Creep, Enter, Feign, Fetch, Follow, Gift, Go, Idle, Nap, Peek, P
 const HIDDEN: f32 = 44.;
 const PEEKING: f32 = -6.;
 const AWAY: f32 = 300.;
+/// Cuánto sale de la pantalla para que no se vea nada de él.
+const OUT: f32 = 60.;
+/// Un salto más largo que esto dura más, y cae acelerando.
+const LONG_LEAP: f32 = 300.;
 /// Lo que sube en la caja para que se le vean los ojos.
 const PEEK_OUT: f32 = 9.;
 /// Lo que sube de más al saltar a la caja o fuera de ella, para pasar las patas por encima del borde.
@@ -88,6 +117,9 @@ pub struct Roam {
     follow_wait: f32,
     /// Lo que le queda de no querer saber nada del puntero.
     aloof: f32,
+    visit_wait: f32,
+    /// Le pidieron cruzar y aún no ha podido.
+    called_out: bool,
     /// Velocidad del puntero, suavizada, para salirle al paso.
     speed: Point,
     pub(super) mind: Mind,
@@ -98,7 +130,7 @@ pub struct Roam {
 impl Roam {
     pub fn new(tastes: Tastes) -> Self {
         Roam { plan: Idle(1.), next: Idle(1.), spots: vec![], seen: None, cur: (0., 0.), on: None, corner: None, random: 0x2545_F491, still: 0., still_at: (0., 0.),
-            fresh: true, hunt_wait: 6., curious_wait: 0., follow_wait: 20., aloof: 0., speed: (0., 0.), mind: Mind::new(tastes), mimic: 0., look: 2. }
+            fresh: true, hunt_wait: 6., curious_wait: 0., follow_wait: 20., aloof: 0., visit_wait: 60., called_out: false, speed: (0., 0.), mind: Mind::new(tastes), mimic: 0., look: 2. }
     }
 
     fn dice(&mut self) -> f32 {
@@ -129,7 +161,7 @@ impl Brain {
 
     /// En plena caza, en el aire o escondido no se distrae.
     pub(super) fn engrossed(&self) -> bool {
-        self.together() || self.free && matches!(self.roam.plan, Plan::Notice | Creep(_) | Plan::Wiggle | Plan::Leap { .. } | Gift(_) | Peek(_) | Feign(_))
+        self.together() || self.unwrapping() || self.free && matches!(self.roam.plan, Plan::Notice | Creep(_) | Plan::Wiggle | Plan::Leap { .. } | Gift(_) | Peek(_) | Feign(_) | Plan::Depart(..))
     }
 
     /// Sentado a la vista sin nada que hacer, con el usuario delante.
@@ -153,6 +185,8 @@ impl Brain {
 
     pub(super) fn has_playmate(&self) -> bool { matches!(self.roam.plan, Plan::Together | Fetch(..) | Plan::Use(..)) }
 
+    pub(super) fn unwrapping(&self) -> bool { matches!(self.roam.plan, Plan::Unwrap(_)) }
+
     pub(super) fn together(&self) -> bool { matches!(self.roam.plan, Plan::Together) }
 
     /// Sentado sin nada que hacer. Acompañando al puntero, espera a que lleve un rato quieto.
@@ -165,8 +199,10 @@ impl Brain {
     pub fn live_alone(&mut self) {
         self.body.seat = 0.;
         self.body.waits = false;
-        if self.together() { self.roam.plan = Idle(1.) }
+        self.stop_playing();
     }
+
+    pub(super) fn stop_playing(&mut self) { if self.together() { self.start(Idle(1.)) } }
 
     pub(super) fn ball_calls(&self) -> bool { self.body.ball_calls(&self.home) }
 
@@ -206,7 +242,7 @@ impl Brain {
         let Some(h) = self.home.house.filter(|_| self.aloft()) else { return };
         match self.roam.plan {
             Go { spot: None, to, .. } if h.holds(to) => {}
-            Go { .. } | Zoom(..) | Follow(_) | Gift(_) | Fetch(..) | Pursue(_) => {
+            Go { .. } | Zoom(..) | Follow(_) | Gift(_) | Fetch(..) | Pursue(_) | Plan::Depart(..) | Plan::Unwrap(_) => {
                 self.roam.next = self.roam.plan;
                 self.leap(h.down(self.pos), None);
             }
@@ -271,6 +307,8 @@ impl Brain {
         }
         // no deja el teclado ni la siesta por el plato
         if self.anim != Sit || !matches!(self.roam.plan, Idle(_)) || self.since_key < 5. { return }
+        // los regalos son para el primero
+        if self.home.present.is_some() && self.who() == 0 { return self.start(Plan::Unwrap(0)) }
         if let Some((to, food)) = self.body.meal(&self.home) { self.start(Go { spot: None, to, then: if food { Munch } else { Hungry } }) }
     }
 
@@ -304,6 +342,45 @@ impl Brain {
         if matches!(self.roam.plan, Go { then: Munch | Hungry, .. }) || self.anim == Munch {
             self.roam.plan = Idle(1.);
             self.set(Sit);
+        }
+    }
+
+    /// Sale hacia otro equipo, si lo hay. Si está a medias con algo, cuando termine.
+    pub fn depart(&mut self) {
+        if matches!(self.roam.plan, Plan::Depart(..)) { return }
+        let ways: Vec<Edge> = Edge::ALL.into_iter().filter(|e| self.exits[*e as usize]).collect();
+        self.roam.called_out = !ways.is_empty() && self.engrossed();
+        if ways.is_empty() || self.roam.called_out { return }
+        let edge = self.roam.pick(&ways);
+        self.start(Plan::Depart(edge, false));
+    }
+
+    /// Entra en la pantalla por ese lado. Desde arriba cae sobre la primera ventana que encuentre.
+    pub fn arrive(&mut self, edge: Edge, at: f32, area: Area) {
+        self.start(Idle(2.));
+        (self.left, self.carrying, self.perch) = (None, false, None);
+        (self.roam.visit_wait, self.roam.called_out) = (self.roam.between(120., 300.), false);
+        self.pos = edge.point(at, OUT, area);
+        let inner = self.clear(inside(edge.point(at, -120., area), area));
+        self.roam.next = Idle(2.);
+        match edge {
+            Edge::Left | Edge::Right => {
+                self.pos.1 = inner.1;
+                self.roam.plan = Go { spot: None, to: inner, then: Sit };
+                self.set(Walk);
+            }
+            Edge::Bottom => {
+                self.pos.0 = inner.0;
+                self.leap(inner, None);
+            }
+            Edge::Top => {
+                self.pos.0 = inner.0;
+                let x = inner.0;
+                let under = |s: &&Spot| (s.left + 20.0..s.right - 20.).contains(&x) && s.y - FEET > area.1 + 60.;
+                let spot = self.roam.spots.iter().filter(under).min_by(|a, b| a.y.total_cmp(&b.y)).copied();
+                let floor = self.clear((x, area.3 - 70.));
+                self.leap(spot.map_or(floor, |s| (x, s.y - FEET)), spot.map(|s| s.id));
+            }
         }
     }
 
@@ -384,6 +461,9 @@ impl Brain {
         let still = r.still;
         r.follow_wait -= dt;
         r.aloof -= dt;
+        r.visit_wait -= dt;
+        if r.called_out { self.depart() }
+        let r = &mut self.roam;
         r.mind.live(dt, matches!(r.plan, Nap(_) | Plan::Use(_, Hammock, ..)), self.sleepy);
         if !self.free && still == 0. && matches!(self.roam.plan, Nap(_) | Go { then: Sleep, .. } | Plan::Together | Enter(_) | Plan::Use(..)) {
             self.roam.plan = Idle(0.);
@@ -502,9 +582,10 @@ impl Brain {
                 self.set(Sit);
             }
             Plan::Leap { from, to, k, onto } => {
-                let k = (k + dt / LEAP_TIME).min(1.);
+                let far = (to.0 - from.0).hypot(to.1 - from.1) / LONG_LEAP;
+                let k = (k + dt / (LEAP_TIME * far.sqrt().max(1.))).min(1.);
                 let lift = if self.hop(self.home.house).is_some() { 4. * HOP * k * (1. - k) } else { 0. };
-                self.pos = (from.0 + (to.0 - from.0) * k, from.1 + (to.1 - from.1) * k - lift);
+                self.pos = (from.0 + (to.0 - from.0) * k, from.1 + (to.1 - from.1) * if far > 1. { k * k } else { k } - lift);
                 self.set(Leap);
                 self.roam.plan = Plan::Leap { from, to, k, onto };
                 if k == 1. {
@@ -636,6 +717,66 @@ impl Brain {
                 self.roam.plan = if left == 0 { Idle(4.) } else { Zoom(left - 1, inside((x, y), area)) };
             }
             Plan::Together => {}
+            Plan::Unwrap(done) => {
+                let Some(gift) = &mut self.home.present else { return self.roam.plan = Idle(1.) };
+                if done == 0 {
+                    let to = (gift.pos.0 - 34. * self.body.stature, gift.pos.1 - FEET);
+                    let dist = (to.0 - self.pos.0).hypot(to.1 - self.pos.1);
+                    if dist > 0.5 {
+                        if self.walk(to, (dist * 0.6).clamp(90., 240.), dt) { self.set(Walk) }
+                        return;
+                    }
+                } else if self.t < dur {
+                    return;
+                } else if done == 2 {
+                    gift.stage = 1;
+                } else if self.anim == Munch {
+                    gift.stage = 2;
+                }
+                // si algo lo interrumpió, la caja ya estaba abierta
+                let next = if done == 0 && gift.stage > 0 { 2 } else { done };
+                let Some(&act) = gift.plays().get(next) else {
+                    self.home.present = None;
+                    self.roam.plan = Idle(2.);
+                    return self.set(Sit);
+                };
+                self.roam.plan = Plan::Unwrap(next + 1);
+                self.dir = if matches!(act, Sniff | Munch) { 0 } else { 1 };
+                self.set(act);
+                (self.t, self.cue) = (0., Some(act));
+            }
+            Plan::Depart(edge, false) => {
+                let at = edge.fraction(self.pos, area);
+                let mut to = self.clear(inside(edge.point(at, -40., area), area));
+                if edge == Edge::Bottom { to = self.beside_house(to.0, area) }
+                self.roam.next = self.roam.plan;
+                let (dx, dy) = (to.0 - self.pos.0, to.1 - self.pos.1);
+                let dist = dx.hypot(dy);
+                if self.roam.on.is_some() {
+                    let k = (100. / dist.max(1.)).min(1.);
+                    return self.leap(self.landing((self.pos.0 + dx * k, self.pos.1 + dy * k)), None);
+                }
+                if dist > 0.5 {
+                    if self.walk(to, (dist * 0.4).clamp(90., 190.), dt) { self.set(Walk) }
+                    return;
+                }
+                self.roam.plan = Plan::Depart(edge, true);
+                if edge == Edge::Bottom {
+                    self.roam.next = self.roam.plan;
+                    self.leap((self.pos.0, area.3 + OUT), None);
+                }
+            }
+            Plan::Depart(edge, true) => {
+                let at = edge.fraction(self.pos, area);
+                let to = edge.point(at, OUT, area);
+                if (to.0 - self.pos.0).hypot(to.1 - self.pos.1) < 0.5 {
+                    self.left = Some((edge, at));
+                    self.roam.plan = Idle(1.);
+                    return;
+                }
+                self.go(to, 150., dt);
+                self.set(Walk);
+            }
             Enter(cell) => {
                 let Some((piece, to)) = self.home.house.and_then(|h| Some((h.piece(cell)?, h.stand(cell)?))) else { return self.roam.plan = Idle(1.) };
                 let dist = (to.0 - self.pos.0).hypot(to.1 - self.pos.1);
@@ -826,9 +967,17 @@ impl Brain {
     /// De frente al usuario, pero sin mirar al puntero.
     fn away_from(&self, cur: Point) -> u8 { if cur.0 > self.pos.0 { 3 } else { 1 } }
 
+    /// Punto junto al borde de abajo desde el que saltar bajo la pantalla, que no quede delante de la casa.
+    fn beside_house(&self, x: f32, area: Area) -> Point {
+        let mut x = x.clamp(area.0 + 60., area.2 - 60.);
+        if let Some(h) = self.home.house.filter(|h| (x - h.at.0).abs() < HALF + 60.) {
+            x = h.at.0 + if h.at.0 < (area.0 + area.2) / 2. { HALF + 60. } else { -HALF - 60. };
+        }
+        (x, area.3 - 70.)
+    }
+
     fn choose(&mut self, cur: Point, area: Area) -> Plan {
         let vacant = self.home.house.map_or(vec![], |h| h.vacant(self.who()));
-        let house = self.home.house;
         let r = &mut self.roam;
         let now = Now {
             windows: !r.spots.is_empty(),
@@ -836,6 +985,7 @@ impl Brain {
             follow: r.follow_wait < 0.,
             ball: self.home.ball.as_ref().is_some_and(|b| !b.held),
             house: !vacant.is_empty(),
+            visit: r.visit_wait < 0. && self.exits.contains(&true),
         };
         let mut random = r.random;
         let want = r.mind.choose(&now, || { random = shuffle(random); fraction(random) });
@@ -868,14 +1018,13 @@ impl Brain {
                 Follow(time)
             }
             Want::Gift => Gift(0.),
+            Want::Visit => {
+                let ways: Vec<Edge> = Edge::ALL.into_iter().filter(|e| self.exits[*e as usize]).collect();
+                Plan::Depart(r.pick(&ways), false)
+            }
             Want::Zoom => Zoom(r.pick(&[3, 4, 5]), self.pos),
             Want::Peek => {
-                let mut x = self.pos.0.clamp(area.0 + 60., area.2 - 60.);
-                // no se esconde delante de la casa
-                if let Some(h) = house.filter(|h| (x - h.at.0).abs() < HALF + 60.) {
-                    x = h.at.0 + if h.at.0 < (area.0 + area.2) / 2. { HALF + 60. } else { -HALF - 60. };
-                }
-                let to = (x, area.3 - 70.);
+                let to = self.beside_house(self.pos.0, area);
                 Go { spot: None, to, then: Leap }
             }
             Want::Amuse => {
@@ -934,6 +1083,66 @@ pub(super) mod tests {
         b
     }
 
+    /// Sale entero por cada lado y, en un equipo con otra pantalla, entra por el contrario a la misma altura.
+    #[test]
+    fn crosses_every_edge() {
+        let other: Area = (0., 0., 1366., 768.);
+        for edge in Edge::ALL {
+            for on in [None, Some(WINDOW.id)] {
+                for house in [false, true] {
+                    let mut b = cat();
+                    if house { b.home.house = Some(House::new((400., 1040.), crate::settings::get().design, (0., 0., 1920., 1040.))) }
+                    b.see(vec![WINDOW, BAR], AREA);
+                    if on.is_some() { (b.pos, b.roam.on) = ((900., WINDOW.y - FEET), on) }
+                    b.exits[edge as usize] = true;
+                    b.depart();
+                    let mut secs = 0.;
+                    while b.left.is_none() {
+                        let old = b.pos;
+                        b.step(DT, (300., 300.), AREA);
+                        steps(&b, old);
+                        secs += DT;
+                        assert!(secs < 30., "{edge:?} {:?} {:?}", b.pos, b.roam.plan);
+                    }
+                    let (side, at) = b.left.take().unwrap();
+                    assert!(side == edge && !holds((-48., -48., 1968., 1128.), b.pos), "{edge:?} {:?}", b.pos);
+
+                    let mut b = Brain::new((0., 0.));
+                    b.set_free(true, 3);
+                    let shelf = Spot { id: 5, left: 200., right: 1300., y: 400. };
+                    b.see(vec![shelf], other);
+                    b.arrive(edge.opposite(), at, other);
+                    let start = edge.opposite().fraction(b.pos, other);
+                    assert!((start - at).abs() < 0.1 && !holds((-48., -48., 1414., 816.), b.pos), "{edge:?} {at} {:?}", b.pos);
+                    for _ in 0..(1.8 / DT) as u32 {
+                        let old = b.pos;
+                        b.step(DT, (300., 300.), other);
+                        steps(&b, old);
+                        assert!((b.pos.0 - old.0).hypot(b.pos.1 - old.1) < 60., "salto en {:?}", b.roam.plan);
+                    }
+                    assert!(holds(other, b.pos), "{edge:?} {:?}", b.pos);
+                    if edge == Edge::Bottom { assert_eq!((b.pos.1, b.roam.on), (400. - FEET, Some(5))) }
+                }
+            }
+        }
+    }
+
+    /// Solo se va de visita si hay adónde ir, y no nada más llegar.
+    #[test]
+    fn visits_now_and_then() {
+        for exits in [[false; 4], [false, false, true, false]] {
+            let mut b = cat();
+            b.exits = exits;
+            let mut when = None;
+            for i in 0..(1200. / DT) as u32 {
+                b.step(DT, (300., 300.), AREA);
+                if b.left.take().is_some() { when = Some(i as f32 * DT); break }
+            }
+            assert_eq!(when.is_some(), exits[2], "{when:?}");
+            assert!(when.is_none_or(|t| t > 60.));
+        }
+    }
+
     #[test]
     fn keeps_you_company_from_afar() {
         let mut b = cat();
@@ -951,7 +1160,7 @@ pub(super) mod tests {
 
     /// Si se desplaza, mueve las patas; en una pieza de la casa solo se acomoda. `old`: dónde estaba en el cuadro anterior.
     pub(in crate::brain) fn steps(b: &Brain, old: Point) {
-        let moved = (b.pos.0 - old.0).hypot(b.pos.1 - old.1) > 0.3 && !matches!(b.roam.plan, Plan::Leap { .. } | Peek(_) | Plan::Use(..));
+        let moved = (b.pos.0 - old.0).hypot(b.pos.1 - old.1) > 0.3 && b.anim != Leap && !matches!(b.roam.plan, Plan::Leap { .. } | Peek(_) | Plan::Use(..));
         let mut all = STUCK.get();
         let (frame, time) = &mut all[b.who()];
         *time = if moved && *frame == b.frame() { *time + DT } else { 0. };
@@ -977,6 +1186,40 @@ pub(super) mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn opens_its_presents() {
+        for kind in 0..home::PRESENTS {
+            for (free, housed) in [(true, false), (false, false), (true, true)] {
+                let mut b = Brain::new((900., 700.));
+                b.set_free(free, 7);
+                b.home.bowl = Some((1010., 1038.));
+                if housed { b.home.house = Some(house::tests::furnished((900., 1040.))) }
+                b.home.deliver(b.pos, (0., 0., 1920., 1040.), kind);
+                let at = b.home.present.as_ref().unwrap().pos;
+                assert!((at.0 - 1010.).abs() > 100. && (!housed || (at.0 - 900.).abs() > HALF));
+                let (mut secs, mut stages) = (0., vec![0]);
+                while let Some(g) = &b.home.present {
+                    if g.stage != stages[stages.len() - 1] {
+                        stages.push(g.stage);
+                        assert!((b.pos.0 - at.0).abs() < 40., "lo abre de lejos");
+                    }
+                    tick(&mut b, (860., 690.));
+                    secs += DT;
+                    assert!(secs < 90., "no lo abre: {:?} {:?}", b.roam.plan, b.anim);
+                }
+                assert_eq!(stages.len(), if kind == 0 { 3 } else { 2 });
+                for _ in 0..60 { tick(&mut b, (860., 690.)) }
+                assert!(!b.unwrapping());
+            }
+        }
+        // el segundo gato no abre los del primero
+        let mut b = Brain::new((900., 700.));
+        b.set_free(true, 7);
+        b.body.seat = 13.;
+        b.home.deliver(b.pos, AREA, 0);
+        for _ in 0..3600 { tick(&mut b, (300., 300.)); assert!(!b.unwrapping()) }
     }
 
     /// Avanza un cuadro y comprueba que no se teletransporta ni sale de la pantalla.

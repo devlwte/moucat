@@ -1,12 +1,12 @@
 //! Ventana de personalización, en su propio hilo para no frenar al gato.
-use crate::{album::Album, bitmap_info, brain::Piece, draw::{self, Anim}, house, settings::{self, DOTS, NAME, Name, SIZES, Settings}, skins::*};
+use crate::{album::Album, bitmap_info, brain::{PRESENTS, Piece}, draw::{self, Anim}, house, lan, settings::{self, CELLS, CODE, COLUMNS, DOOR_ANY, DOOR_ASK, DOOR_NONE, DOTS, IN, KEEP_OUT, NAME, Name, SIZES, Settings}, skins::*};
 use std::{cell::{Cell, RefCell}, ptr::{null, null_mut}, sync::atomic::{AtomicBool, AtomicIsize, Ordering::SeqCst}, time::Instant};
 use windows_sys::{
     Win32::{
         Foundation::*,
         Graphics::Gdi::*,
         System::LibraryLoader::GetModuleHandleW,
-        UI::{Controls::*, HiDpi::GetDpiForSystem, Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus}, WindowsAndMessaging::*},
+        UI::{Controls::*, Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus}, WindowsAndMessaging::*},
     },
     core::w,
 };
@@ -38,12 +38,29 @@ const GROW: usize = 511;
 pub const FRIEND: usize = 512;
 const HOUSE: usize = 513;
 const BUILD: usize = 514;
+const LAN: usize = 515;
 const NAME_ID: usize = 600;
+const PERSON_ID: usize = 601;
+const WORLD_ID: usize = 602;
+const CODE_ID: usize = 603;
 /// Pestañas para elegir a qué gato se le cambia el aspecto y el nombre.
 const WHO: usize = 700;
 const PAGE: usize = 710;
 const VOLUME: usize = 720;
 const DOT_SIZE: usize = 721;
+/// Sitios donde se coloca la gente del mundo.
+const SPOT: usize = 800;
+const DOOR: usize = 820;
+const LEAVE: usize = 830;
+/// Lo que se puede hacer con la persona elegida.
+const LET_IN: usize = 840;
+const BLOCK: usize = 841;
+const VISIT: usize = 842;
+const SEND_HOME: usize = 843;
+const EXPEL: usize = 844;
+/// Regalos para la persona elegida.
+const GIVE: usize = 850;
+const GIVE_END: usize = GIVE + PRESENTS;
 /// `windows-sys` no la trae.
 const TBM_GETPOS: u32 = WM_USER;
 /// Se suma a los identificadores de aspecto para referirse al segundo gato.
@@ -53,26 +70,33 @@ const WIDTH: i32 = 828;
 const HEIGHT: i32 = 598;
 /// Vista previa: x, y y lado, en unidades lógicas.
 const PREVIEW: (i32, i32, i32) = (50, 56, 200);
-/// Tarjeta del nombre: x, y, ancho y alto. El campo de Windows va dentro, sin su borde.
-const NAME_CARD: [i32; 4] = [20, 266, 260, 36];
 /// Borde izquierdo y ancho de lo que cambia con cada pestaña.
 const LEFT: i32 = 304;
 const WIDE: i32 = 504;
-const PAGES: [&str; 3] = ["Aspecto", "Comportamiento", "Cosas y casa"];
+/// Campos de texto: identificador, pestaña, título y lo que ocupa, y la tarjeta que lo rodea (x, y, ancho y alto).
+/// El campo de Windows va dentro, sin su borde.
+const FIELDS: [(usize, Option<usize>, &str, i32, [i32; 4]); 4] = [
+    (NAME_ID, None, "Nombre", 58, [20, 266, 260, 36]),
+    (PERSON_ID, Some(3), "Te llamas", 66, [LEFT, 126, 248, 36]),
+    (WORLD_ID, Some(3), "Mundo", 58, [LEFT + 256, 126, 248, 36]),
+    (CODE_ID, Some(3), "Código", 58, [LEFT, 168, 248, 36]),
+];
+const PAGES: [&str; 4] = ["Aspecto", "Comportamiento", "Cosas y casa", "Mundo"];
 /// Títulos de cada pestaña y a qué altura van. El del collar lleva además su color.
-const HEADS: [&[(&str, i32)]; 3] = [
+const HEADS: [&[(&str, i32)]; 4] = [
     &[("Gatos", 62), ("Gatitas", 200), ("Accesorio", 338), ("Collar", 476)],
     &[("Sonido", 62), ("Con el puntero", 174), ("Contigo", 318), ("Con los días y las noches", 494)],
     &[("Juguetes y descanso", 62), ("Su casa", 246)],
+    &[("Tu mundo", 62), ("Quién está", 248)],
 ];
 /// Barras de Comportamiento: identificador, altura, nombre y extremos.
 const BARS: [(usize, i32, &str, (usize, usize)); 2] = [(VOLUME, 126, "Volumen", (0, 100)), (DOT_SIZE, 272, "Puntito", DOTS)];
 /// Lo que hace el gato de muestra: animación, dirección y segundos.
 const SHOW: [(Anim, u8, f32); 8] = [(Anim::Sit, 3, 2.), (Anim::Type, 3, 1.44), (Anim::Dance, 3, 3.), (Anim::Walk, 1, 2.4), (Anim::Purr, 3, 2.4), (Anim::SwatBoth, 3, 0.56), (Anim::Sit, 3, 2.), (Anim::Walk, 7, 1.8)];
 
-pub const SWITCHES: [(usize, &str); 8] = [
+pub const SWITCHES: [(usize, &str); 9] = [
     (SOUND, "Sonidos"), (FREE, "Modo libre (no te sigue)"), (DOT, "Ocultar puntero (deja un puntito)"), (KEYS, "Teclear contigo"), (MUSIC, "Bailar con la música"), (REST, "Recordar descansos"),
-    (CLIMB, "Subirse a las ventanas"), (NIGHT, "Gorrito de noche"),
+    (CLIMB, "Subirse a las ventanas"), (NIGHT, "Gorrito de noche"), (LAN, "Mundo de tu red (visitas de otros gatos)"),
 ];
 
 pub const THINGS: [(usize, &str); 5] = [(BALL, "Bola de estambre"), (BOWL, "Plato de comida y agua"), (BED, "Cama"), (GROW, "Crecer desde cachorro"), (HOUSE, "Casa")];
@@ -93,7 +117,7 @@ fn layout() -> Vec<(Option<usize>, usize, &'static str, [i32; 4])> {
     for i in 0..2 { all.push((None, WHO + i, "", [20 + 132 * i as i32, 16, 128, 30])) }
     for (i, (name, _)) in SIZES.iter().enumerate() { all.push((None, SIZE_ID + i, name, [20 + 88 * i as i32, 364, 84, 32])) }
     all.push((None, FRIEND, "Segundo gato", [20, 416, 260, 30]));
-    for (i, name) in PAGES.iter().enumerate() { all.push((None, PAGE + i, name, [LEFT + 170 * i as i32, 16, 164, 30])) }
+    for (i, name) in PAGES.iter().enumerate() { all.push((None, PAGE + i, name, [LEFT + 127 * i as i32, 16, 123, 30])) }
     for (i, s) in SKINS.iter().enumerate() {
         let (col, y) = if i < CATS { (i, 90) } else { (i - CATS, 228) };
         all.push((Some(0), SKIN + i, s.name, [LEFT + 84 * col as i32, y, 78, 102]));
@@ -101,9 +125,14 @@ fn layout() -> Vec<(Option<usize>, usize, &'static str, [i32; 4])> {
     for (i, name) in ACCESSORIES.iter().enumerate() { all.push((Some(0), ACCESSORY + i, name, [LEFT + 84 * i as i32, 366, 78, 102])) }
     for (i, (name, _)) in COLLARS.iter().enumerate() { all.push((Some(0), COLLAR + i, name, [LEFT + 48 * i as i32, 506, 40, 40])) }
     let rows = [(1, SOUND, 90), (1, FREE, 202), (1, DOT, 236), (1, KEYS, 346), (1, MUSIC, 380), (1, REST, 414), (1, CLIMB, 448), (1, NIGHT, 522), (1, GROW, 556),
-        (2, BALL, 90), (2, BOWL, 124), (2, BED, 158), (2, HOUSE, 274)];
+        (2, BALL, 90), (2, BOWL, 124), (2, BED, 158), (2, HOUSE, 274), (3, LAN, 90)];
     for (page, id, y) in rows { all.push((Some(page), id, SWITCHES.iter().chain(&THINGS).find(|s| s.0 == id).unwrap().1, [LEFT, y, WIDE, 30])) }
     all.push((Some(2), BUILD, "Armar casa", [LEFT, 308, 164, 30]));
+    for i in 0..CELLS { all.push((Some(3), SPOT + i, "", [LEFT + 102 * (i % COLUMNS) as i32, 276 + 60 * (i / COLUMNS) as i32, 96, 56])) }
+    all.push((Some(3), LEAVE, "Crear mi mundo", [LEFT + 340, 171, 164, 30]));
+    for (i, name) in ["Todos", "Con permiso", "Nadie"].into_iter().enumerate() { all.push((Some(3), DOOR + i, name, [LEFT + 128 + 127 * i as i32, 212, 122, 30])) }
+    for (i, name) in ["Dejar entrar", "Bloquear", "Visitar", "Enviar a casa", "Sacar"].into_iter().enumerate() { all.push((Some(3), LET_IN + i, name, [LEFT + 102 * i as i32, 460, 96, 30])) }
+    for (i, name) in crate::GIFT_NAMES.into_iter().enumerate() { all.push((Some(3), GIVE + i, name, [LEFT + 102 * (i + 1) as i32, 494, 96, 30])) }
     all
 }
 
@@ -129,6 +158,7 @@ pub fn is_on(s: &Settings, id: usize) -> bool {
         GROW => s.grow,
         FRIEND => s.friend,
         HOUSE => s.house,
+        LAN => s.lan.on,
         _ => s.dot,
     }
 }
@@ -153,6 +183,7 @@ pub fn choose(s: &mut Settings, id: usize) {
         BED => s.bed = !s.bed,
         GROW => s.grow = !s.grow,
         HOUSE => s.house = !s.house,
+        LAN => s.lan.on = !s.lan.on,
         FRIEND => {
             s.friend = !s.friend;
             s.arrive();
@@ -188,6 +219,8 @@ struct Panel {
     page: Cell<usize>,
     /// En el orden de `BARS`.
     sliders: Cell<[HWND; 2]>,
+    /// Persona elegida en la cuadrícula.
+    picked: Cell<u64>,
 }
 
 /// Abre la ventana o trae al frente la que ya está. Cada cambio envía `changed` a `cat`.
@@ -224,11 +257,13 @@ pub fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
 unsafe fn run(cat: isize, changed: u32) {
     unsafe {
         let inst = GetModuleHandleW(null());
-        // escala del monitor principal, igual que en `main`
-        let scale = GetDpiForSystem() as f32 / 96.;
+        // si con la escala de Windows no cabe en la pantalla, se hace más pequeña
+        let (dpi, room) = (crate::dpi(), crate::work_area(POINT { x: 0, y: 0 }));
+        let (wide_in, high_in) = ((room.right - room.left) as f32 - 16. * dpi, (room.bottom - room.top) as f32 - 40. * dpi);
+        let scale = dpi.min(wide_in / WIDTH as f32).min(high_in / HEIGHT as f32);
         let px = |v: i32| (v as f32 * scale).round() as i32;
         let (font, title) = (Font::new(13, FW_NORMAL as i32, scale), Font::new(16, FW_SEMIBOLD as i32, scale));
-        let panel = Panel { cat, changed, scale, font: font.0, title: title.0, start: Instant::now(), frames: RefCell::new(Album::new()), drawn: Cell::new(None), icons: Cell::new(None), who: Cell::new(0), page: Cell::new(0), sliders: Cell::new([null_mut(); 2]) };
+        let panel = Panel { cat, changed, scale, font: font.0, title: title.0, start: Instant::now(), frames: RefCell::new(Album::new()), drawn: Cell::new(None), icons: Cell::new(None), who: Cell::new(0), page: Cell::new(0), sliders: Cell::new([null_mut(); 2]), picked: Cell::new(0) };
 
         let class = WNDCLASSW {
             lpfnWndProc: Some(wndproc), hInstance: inst, lpszClassName: w!("MoucatPanel"),
@@ -242,7 +277,7 @@ unsafe fn run(cat: isize, changed: u32) {
         AdjustWindowRectEx(&mut r, style, 0, 0);
         let (w, h) = (r.right - r.left, r.bottom - r.top);
         let hwnd = CreateWindowExW(0, w!("MoucatPanel"), w!("Personaliza tu gato"), style,
-            ((GetSystemMetrics(SM_CXSCREEN) - w) / 2).max(0), ((GetSystemMetrics(SM_CYSCREEN) - h) / 2).max(0), w, h,
+            room.left + ((room.right - room.left - w) / 2).max(0), room.top + ((room.bottom - room.top - h) / 2).max(0), w, h,
             null_mut(), null_mut(), inst, null());
         if hwnd.is_null() { return }
         // `panel` vive hasta que termina el bucle, después de destruirse la ventana
@@ -253,10 +288,15 @@ unsafe fn run(cat: isize, changed: u32) {
                 px(x), px(y), px(w), px(h), hwnd, id as HMENU, inst, null());
         };
         for (_, id, name, [x, y, w, h]) in layout() { button(id, name, x, y, w, h) }
-        let edit = CreateWindowExW(0, w!("EDIT"), wide(&settings::get().pets[0].name.text()).as_ptr(), WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL as u32,
-            px(90), px(273), px(156), px(22), hwnd, NAME_ID as HMENU, inst, null());
-        SendMessageW(edit, WM_SETFONT, panel.title as usize, 0);
-        SendMessageW(edit, EM_SETLIMITTEXT, NAME, 0);
+        for (id, _, _, label, [x, y, w, _]) in FIELDS {
+            let edit = CreateWindowExW(0, w!("EDIT"), null(), WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL as u32,
+                px(x + 12 + label), px(y + 7), px(w - label - 46), px(22), hwnd, id as HMENU, inst, null());
+            SendMessageW(edit, WM_SETFONT, panel.title as usize, 0);
+            // el código admite algún espacio de más al pegarlo
+            SendMessageW(edit, EM_SETLIMITTEXT, if id == CODE_ID { CODE + 4 } else { NAME }, 0);
+        }
+        SetDlgItemTextW(hwnd, NAME_ID as i32, wide(&settings::get().pets[0].name.text()).as_ptr());
+        panel.fill_lan(hwnd);
         InitCommonControlsEx(&INITCOMMONCONTROLSEX { dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_BAR_CLASSES });
         let s = settings::get();
         let values = [s.volume, s.dot_size];
@@ -414,8 +454,22 @@ fn over(dst: u32, src: u32) -> u32 {
 }
 
 impl Panel {
-    fn name_card(&self) -> RECT {
-        let [x, y, w, h] = NAME_CARD;
+    /// Los campos que se ven ahora y sus tarjetas en píxeles.
+    fn fields(&self) -> impl Iterator<Item = (usize, RECT)> { FIELDS.into_iter().filter(|f| f.1.is_none_or(|p| p == self.page.get())).map(|f| (f.0, self.card(f.4))) }
+
+    /// Nombre de la persona, del mundo y su código; vacíos hasta que se conecta por primera vez.
+    unsafe fn fill_lan(&self, hwnd: HWND) {
+        let l = settings::get().lan;
+        for (id, text) in [(PERSON_ID, l.name.text()), (WORLD_ID, l.world.name.text()), (CODE_ID, l.code_text())] {
+            unsafe {
+                let edit = GetDlgItem(hwnd, id as i32);
+                // no se toca lo que se está escribiendo
+                if GetFocus() != edit && field(hwnd, id) != text { SetWindowTextW(edit, wide(&text).as_ptr()); }
+            }
+        }
+    }
+
+    fn card(&self, [x, y, w, h]: [i32; 4]) -> RECT {
         let px = |v: i32| (v as f32 * self.scale).round() as i32;
         RECT { left: px(x), top: px(y), right: px(x + w), bottom: px(y + h) }
     }
@@ -488,6 +542,40 @@ impl Panel {
                     frame(false, 10.);
                     label("Armar casa", true, (0, 0, iw, ih));
                 }
+                SPOT..DOOR => {
+                    let Some((person, name)) = s.lan.world.grid[id - SPOT] else {
+                        frame(false, 10.);
+                        return c.show(d.hDC, 0, 0);
+                    };
+                    frame(self.picked.get() == person, 10.);
+                    let now = lan::status();
+                    let (seen, me) = (now.online.iter().find(|p| p.id == person), person == now.me);
+                    let on = me || seen.is_some();
+                    let title = if person == s.lan.world.home { format!("★ {}", name.text()) } else { name.text() };
+                    c.text(&title, self.font, if on { TEXT } else { MUTED }, (4, 2, iw - 8, 18), DT_CENTER | DT_END_ELLIPSIS);
+                    let pet = if me { s.called(0) } else { seen.map(|p| p.pet.text()).filter(|p| !p.is_empty()).unwrap_or("Moucat".into()) };
+                    // los corazones van primero para que un nombre largo no los corte
+                    let pet = format!("{} {pet}", "♥".repeat(s.lan.friendship(person)));
+                    if on { c.text(pet.trim(), self.font, MUTED, (4, 18, iw - 8, 18), DT_CENTER | DT_END_ELLIPSIS) }
+                    c.text(note(&s, &now, person), self.font, if on { ACCENT } else { MUTED }, (4, 35, iw - 8, 18), DT_CENTER);
+                }
+                DOOR..GIVE_END => {
+                    let person = self.picked.get();
+                    let picked = match id {
+                        LET_IN => person != 0 && s.lan.known(person) == IN,
+                        BLOCK => s.lan.known(person) == KEEP_OUT,
+                        DOOR..LEAVE => s.lan.door == id - DOOR,
+                        _ => false,
+                    };
+                    frame(picked, 10.);
+                    let name = match id {
+                        VISIT if lan::status().cat.is_some() => "Que vuelva",
+                        EXPEL if readmits(&s, person) => "Readmitir",
+                        _ => layout().into_iter().find(|b| b.1 == id).map_or("", |b| b.2),
+                    };
+                    let on = d.itemState & ODS_DISABLED == 0;
+                    c.text(name, self.font, if !on { MUTED } else if picked || id >= LEAVE { ACCENT } else { TEXT }, (0, 0, iw, ih), DT_CENTER);
+                }
                 PAGE.. => {
                     let picked = id - PAGE == self.page.get();
                     frame(picked, 10.);
@@ -555,14 +643,17 @@ impl Panel {
             if let Some(c) = Canvas::new(r.right, r.bottom, self.scale) {
                 let (s, who) = (settings::get(), self.who.get());
                 let head = |t: &str, x: i32, y: i32, w: i32| c.text(t, self.title, TEXT, (x, y, w, 24), DT_LEFT);
-                let [x, y, w, h] = NAME_CARD.map(|v| v as f32);
-                let writing = GetFocus() == GetDlgItem(hwnd, NAME_ID as i32);
-                let b = if writing { 2. } else { 1. };
-                c.round(x, y, w, h, 10., if writing { ACCENT } else { LINE });
-                c.round(x + b, y + b, w - 2. * b, h - 2. * b, 10. - b, CARD);
-                let [x, y, w, h] = NAME_CARD;
-                c.text("Nombre", self.font, ACCENT, (x + 12, y, 58, h), DT_LEFT);
-                c.text("✎", self.title, if writing { ACCENT } else { MUTED }, (x + w - 30, y, 20, h), DT_CENTER);
+                for (id, page, name, label, card) in FIELDS {
+                    if page.is_some_and(|p| p != self.page.get()) { continue }
+                    let [x, y, w, h] = card.map(|v| v as f32);
+                    let writing = GetFocus() == GetDlgItem(hwnd, id as i32);
+                    let b = if writing { 2. } else { 1. };
+                    c.round(x, y, w, h, 10., if writing { ACCENT } else { LINE });
+                    c.round(x + b, y + b, w - 2. * b, h - 2. * b, 10. - b, CARD);
+                    let [x, y, w, h] = card;
+                    c.text(name, self.font, ACCENT, (x + 12, y, label, h), DT_LEFT);
+                    c.text("✎", self.title, if writing { ACCENT } else { MUTED }, (x + w - 30, y, 20, h), DT_CENTER);
+                }
                 c.text(&s.age(who), self.font, ACCENT, (20, 306, 260, 22), DT_CENTER);
                 head("Tamaño", 20, 336, 260);
                 c.text("Los cambios se guardan al momento.", self.font, TEXT, (20, 546, 260, 30), DT_CENTER);
@@ -573,9 +664,18 @@ impl Panel {
                         let value = SendMessageW(self.sliders.get()[i], TBM_GETPOS, 0, 0);
                         c.text(&format!("{name}: {value} %"), self.font, if bar_on(&s, i) { TEXT } else { MUTED }, (LEFT + 12, *y, 110, 30), DT_LEFT);
                     },
-                    _ => {
+                    2 => {
                         c.text("Arrástralos por el escritorio adonde quieras.", self.font, TEXT, (LEFT, 194, WIDE, 24), DT_LEFT);
                         c.text("Elige los pisos, los colores y qué va en cada cuarto.", self.font, TEXT, (LEFT + 176, 308, WIDE - 176, 30), DT_LEFT);
+                    }
+                    _ => {
+                        let now = lan::status();
+                        c.text("Quién puede entrar", self.font, TEXT, (LEFT, 212, 124, 30), DT_LEFT);
+                        c.text("Regalarle", self.font, TEXT, (LEFT, 494, 96, 30), DT_LEFT);
+                        c.text(&situation(&s, &now, self.picked.get()), self.font, ACCENT, (LEFT, 528, WIDE, 24), DT_LEFT);
+                        let waiting = s.lan.pending(self.picked.get());
+                        let hint = if waiting > 0 { "Tu regalo está en camino. Si no está conectado, le llegará cuando se conecte." } else if s.lan.world.home == now.me && now.me != 0 { "Eres el padre (★): comparte el código. Para mover a alguien, elígelo y pulsa un hueco." } else { "Para entrar en el mundo de otra persona, escribe aquí el código que te dé." };
+                        c.text(hint, self.font, TEXT, (LEFT, 552, WIDE, 24), DT_LEFT);
                     }
                 }
                 c.show(dc, 0, 0);
@@ -590,6 +690,7 @@ impl Panel {
         self.page.set(page);
         unsafe {
             for (on, id, ..) in layout() { if let Some(on) = on { ShowWindow(GetDlgItem(hwnd, id as i32), if on == page { SW_SHOW } else { SW_HIDE }); } }
+            for (id, on, ..) in FIELDS { if let Some(on) = on { ShowWindow(GetDlgItem(hwnd, id as i32), if on == page { SW_SHOW } else { SW_HIDE }); } }
             for b in self.sliders.get() { ShowWindow(b, if page == 1 { SW_SHOW } else { SW_HIDE }); }
             RedrawWindow(hwnd, null(), null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN);
         }
@@ -648,17 +749,149 @@ impl Panel {
         refresh();
     }
 
-    unsafe fn rename(&self, hwnd: HWND) {
-        let mut text = [0u16; NAME + 1];
+    /// Clic en un sitio de la cuadrícula: elige a quien está o, si es el padre, mueve ahí a la persona elegida.
+    unsafe fn spot(&self, hwnd: HWND, cell: usize) {
+        match settings::get().lan.world.grid[cell] {
+            Some((id, _)) => self.picked.set(if self.picked.get() == id { 0 } else { id }),
+            None if rules(&settings::get()) => unsafe { self.change(|l| l.arrange(|w| if let Some(from) = w.cell(self.picked.get()) { w.grid.swap(from, cell) })) },
+            None => {}
+        }
+        unsafe { SendMessageW(hwnd, WM_LOOK, 0, 0) };
+        refresh();
+    }
+
+    unsafe fn change(&self, f: impl FnOnce(&mut settings::Lan)) {
+        // sin poder guardarlo, vale hasta cerrar
+        let _ = settings::change(|s| f(&mut s.lan));
+        unsafe { PostMessageW(self.cat as HWND, self.changed, 0, 0) };
+        refresh();
+    }
+
+    /// Un botón de la pestaña Mundo.
+    unsafe fn act(&self, hwnd: HWND, id: usize) {
+        let person = self.picked.get();
+        let ask = |text: &str| unsafe { MessageBoxW(hwnd, wide(text).as_ptr(), w!("Moucat"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) } == IDYES;
+        let tell = |cmd: usize| unsafe { PostMessageW(self.cat as HWND, crate::WM_MENU, cmd, person as isize); };
+        let name = settings::get().lan.world.person(person).unwrap_or_default();
         unsafe {
-            let len = GetDlgItemTextW(hwnd, NAME_ID as i32, text.as_mut_ptr(), text.len() as i32) as usize;
-            let name = Name::of(&String::from_utf16_lossy(&text[..len]));
+            match id {
+                DOOR..LEAVE => self.change(|l| l.door = id - DOOR),
+                LEAVE => if ask("¿Salir de este mundo y crear el tuyo, con otro código?") { self.change(|l| l.leave()) },
+                LET_IN => self.change(|l| l.judge(person, IN)),
+                BLOCK => self.change(|l| l.judge(person, KEEP_OUT)),
+                VISIT => tell(if lan::status().cat.is_some() { crate::CMD_CALL } else { crate::CMD_VISIT }),
+                SEND_HOME => tell(crate::CMD_DISMISS),
+                GIVE..GIVE_END => self.change(|l| l.give(person, id - GIVE, lan::clock())),
+                _ if readmits(&settings::get(), person) => self.readmit(hwnd),
+                _ => if ask(&format!("¿Sacar a {name} de tu mundo? No podrá entrar hasta que lo readmitas.")) {
+                    self.change(|l| l.expel(person));
+                    self.picked.set(0);
+                },
+            }
+        }
+    }
+
+    /// Menú con las personas que se sacó del mundo.
+    unsafe fn readmit(&self, hwnd: HWND) {
+        unsafe {
+            let people: Vec<_> = settings::get().lan.expelled().collect();
+            let menu = CreatePopupMenu();
+            // un `&` suelto subrayaría la letra siguiente
+            for (i, (_, name)) in people.iter().enumerate() { AppendMenuW(menu, MF_STRING, i + 1, wide(&name.replace('&', "&&")).as_ptr()); }
+            let mut r = std::mem::zeroed();
+            GetWindowRect(GetDlgItem(hwnd, EXPEL as i32), &mut r);
+            let i = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, r.left, r.bottom, 0, hwnd, null());
+            DestroyMenu(menu);
+            if let Some((id, _)) = people.get((i as usize).wrapping_sub(1)) { self.change(|l| l.readmit(*id)) }
+        }
+    }
+
+    /// Escribió su nombre, el del mundo o un código.
+    unsafe fn typed(&self, hwnd: HWND, id: usize) {
+        unsafe {
+            // al rellenarlos el programa también avisan
+            if GetFocus() != GetDlgItem(hwnd, id as i32) || lan::status().me == 0 { return }
+            let text = field(hwnd, id);
+            let mut done = true;
+            let _ = settings::change(|s| match id {
+                CODE_ID => done = s.lan.join(&text),
+                WORLD_ID => s.lan.arrange(|w| w.name = Name::of(&text)),
+                // vacío no serviría para saber quién es
+                _ => if Name::of(&text).text().is_empty() { done = false } else { s.lan.name = Name::of(&text) },
+            });
+            if done { PostMessageW(self.cat as HWND, self.changed, 0, 0); }
+        }
+    }
+
+    unsafe fn rename(&self, hwnd: HWND) {
+        unsafe {
+            let name = Name::of(&field(hwnd, NAME_ID));
             // sin poder guardarlo, vale hasta cerrar
             let _ = settings::change(|s| s.pets[self.who.get()].name = name);
             PostMessageW(self.cat as HWND, self.changed, 0, 0);
             InvalidateRect(GetDlgItem(hwnd, (WHO + self.who.get()) as i32), null(), 0);
         }
     }
+}
+
+/// Lo escrito en un campo.
+unsafe fn field(hwnd: HWND, id: usize) -> String {
+    let mut text = [0u16; 32];
+    let len = unsafe { GetDlgItemTextW(hwnd, id as i32, text.as_mut_ptr(), text.len() as i32) } as usize;
+    String::from_utf16_lossy(&text[..len])
+}
+
+/// Este equipo es el padre de su mundo.
+fn rules(s: &Settings) -> bool { s.lan.world.home != 0 && s.lan.world.home == lan::status().me }
+
+/// Sin nadie elegido, el botón de sacar sirve para lo contrario.
+fn readmits(s: &Settings, picked: u64) -> bool { rules(s) && s.lan.world.cell(picked).is_none() && s.lan.expelled().next().is_some() }
+
+/// Qué pasa con una persona, en dos palabras.
+fn note(s: &Settings, now: &lan::Status, person: u64) -> &'static str {
+    let seen = now.online.iter().find(|p| p.id == person);
+    match s.lan.known(person) {
+        _ if person == now.me => "Tú",
+        KEEP_OUT => "Bloqueado",
+        _ if seen.is_none() => "Sin conexión",
+        _ if now.guests.contains(&person) => "Te visita",
+        _ if now.cat == Some(person) => "Tu gato, allí",
+        0 if s.lan.door == DOOR_ASK => "¿Entra?",
+        _ if seen.is_some_and(|p| p.open) => "Te recibe",
+        IN if s.lan.door != DOOR_NONE => "Puede entrar",
+        0 if s.lan.door == DOOR_ANY => "Puede entrar",
+        _ => "No recibe",
+    }
+}
+
+/// Cómo va el mundo, en una frase.
+fn situation(s: &Settings, now: &lan::Status, picked: u64) -> String {
+    if let Some(text) = bond(s, now, picked) { return text }
+    news(s, now).into()
+}
+
+fn news(s: &Settings, now: &lan::Status) -> &'static str {
+    let w = &s.lan.world;
+    if !s.lan.on { return "Apagado: tu gato no recibe visitas ni sale de este equipo." }
+    if now.blocked { return "Windows no deja usar la red. Se volverá a intentar." }
+    if now.me == 0 { return "No se pudo entrar en la red." }
+    if w.home == 0 { return "Buscando el mundo de ese código. El equipo de quien lo creó tiene que estar encendido." }
+    if w.cell(now.me).is_none() { return "Ya no estás en este mundo. Puedes crear el tuyo." }
+    if w.grid.iter().flatten().count() == 1 { return "Aún no hay nadie más. Si Windows pregunta, permite las redes privadas." }
+    if now.cat.is_some() { return "Tu gato está de visita." }
+    if s.lan.door != DOOR_ANY && s.lan.door != DOOR_NONE && now.online.iter().any(|p| s.lan.known(p.id) == 0 && w.cell(p.id).is_some()) { return "Hay gente esperando tu permiso: elígela y pulsa «Dejar entrar»." }
+    if !s.free { return "Recibes visitas. Para que tu gato salga, enciende el modo libre." }
+    if w.home != now.me && !now.online.iter().any(|p| p.id == w.home) { return "El padre no está: puedes seguir, pero nadie nuevo puede entrar." }
+    "Elige a alguien para visitarlo o decidir si su gato entra."
+}
+
+/// Cómo se llevan el gato de aquí y el de la persona elegida.
+fn bond(s: &Settings, now: &lan::Status, picked: u64) -> Option<String> {
+    let who = s.lan.world.person(picked).filter(|_| s.lan.on && picked != now.me)?;
+    let pet = now.online.iter().find(|p| p.id == picked).map(|p| p.pet.text()).filter(|p| !p.is_empty()).unwrap_or(format!("el gato de {who}"));
+    let bond = ["aún no han jugado", "ya se conocen", "son amigos", "son mejores amigos"][s.lan.friendship(picked)];
+    let times = match s.lan.games(picked) { 0 => String::new(), 1 => ": han jugado 1 vez".into(), n => format!(": han jugado {n} veces") };
+    Some(format!("{} y {pet} {bond}{times}.", s.called(0)))
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -671,18 +904,33 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             WM_PAINT => panel.paint(hwnd),
             WM_LOOK => {
                 panel.set_icons(hwnd);
+                panel.fill_lan(hwnd);
+                let (s, now) = (settings::get(), lan::status());
+                let (on, person) = (now.me != 0, panel.picked.get());
+                let other = on && person != now.me && s.lan.world.cell(person).is_some();
+                let open = now.online.iter().any(|p| p.id == person && p.open);
+                let rules = rules(&s);
+                let mut states = vec![(PERSON_ID, on), (WORLD_ID, rules), (CODE_ID, on), (LEAVE, on && !rules), (LET_IN, other), (BLOCK, other),
+                    (VISIT, on && now.cat.is_some() || other && open && s.free), (SEND_HOME, now.guests.contains(&person)), (EXPEL, other && rules || readmits(&s, person))];
+                states.extend((DOOR..DOOR + 3).map(|id| (id, on)));
+                states.extend((GIVE..GIVE_END).map(|id| (id, other && s.lan.can_give(person))));
+                for (id, on) in states { EnableWindow(GetDlgItem(hwnd, id as i32), on as i32); }
                 for (i, b) in panel.sliders.get().into_iter().enumerate() {
                     EnableWindow(b, bar_on(&settings::get(), i) as i32);
                     InvalidateRect(b, null(), 0);
                 }
             }
-            WM_CTLCOLOREDIT => {
+            // un campo apagado pide sus colores como si fuera un texto fijo
+            WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => {
                 SetTextColor(wp as HDC, colorref(TEXT));
                 SetBkColor(wp as HDC, colorref(CARD));
                 return GetStockObject(WHITE_BRUSH) as LRESULT;
             }
             // toda la tarjeta sirve para escribir, no solo el hueco del texto
-            WM_LBUTTONDOWN if PtInRect(&panel.name_card(), POINT { x: lp as i16 as i32, y: (lp >> 16) as i16 as i32 }) != 0 => { SetFocus(GetDlgItem(hwnd, NAME_ID as i32)); }
+            WM_LBUTTONDOWN => {
+                let at = POINT { x: lp as i16 as i32, y: (lp >> 16) as i16 as i32 };
+                if let Some((id, _)) = panel.fields().find(|f| PtInRect(&f.1, at) != 0) { SetFocus(GetDlgItem(hwnd, id as i32)); }
+            }
             WM_HSCROLL => if let Some(i) = panel.sliders.get().iter().position(|b| *b == lp as HWND) { panel.slide(hwnd, i, wp as u32 & 0xffff == TB_ENDTRACK) },
             WM_NOTIFY if matches!((*(lp as *const NMHDR)).idFrom, VOLUME | DOT_SIZE) && (*(lp as *const NMHDR)).code == NM_CUSTOMDRAW => {
                 let d = &*(lp as *const NMCUSTOMDRAW);
@@ -699,11 +947,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 // Esc
                 2 => { DestroyWindow(hwnd); }
                 BUILD if wp >> 16 == BN_CLICKED as usize => { PostMessageW(panel.cat as HWND, crate::WM_MENU, crate::CMD_BUILD, 0); }
-                id @ SKIN..=HOUSE if wp >> 16 == BN_CLICKED as usize => panel.pick(hwnd, id),
+                id @ (SKIN..=HOUSE | LAN) if wp >> 16 == BN_CLICKED as usize => panel.pick(hwnd, id),
+                id @ DOOR..GIVE_END if wp >> 16 == BN_CLICKED as usize => panel.act(hwnd, id),
+                id @ SPOT..DOOR if wp >> 16 == BN_CLICKED as usize => panel.spot(hwnd, id - SPOT),
                 id @ PAGE..VOLUME if wp >> 16 == BN_CLICKED as usize => panel.turn(hwnd, id - PAGE),
                 id @ WHO..PAGE if wp >> 16 == BN_CLICKED as usize => panel.show(hwnd, id - WHO),
                 NAME_ID if wp >> 16 == EN_CHANGE as usize => panel.rename(hwnd),
-                NAME_ID if matches!((wp >> 16) as u32, EN_SETFOCUS | EN_KILLFOCUS) => { InvalidateRect(hwnd, &panel.name_card(), 0); }
+                id @ PERSON_ID..=CODE_ID if wp >> 16 == EN_CHANGE as usize => panel.typed(hwnd, id),
+                id @ NAME_ID..=CODE_ID if matches!((wp >> 16) as u32, EN_SETFOCUS | EN_KILLFOCUS) => {
+                    if let Some((_, card)) = panel.fields().find(|f| f.0 == id) { InvalidateRect(hwnd, &card, 0); }
+                    // un código a medias vuelve al que vale
+                    if (wp >> 16) as u32 == EN_KILLFOCUS { panel.fill_lan(hwnd) }
+                }
                 _ => {}
             },
             WM_DESTROY => PostQuitMessage(0),
@@ -749,6 +1004,7 @@ mod tests {
             assert!(x >= 20 && y >= 16 && x + w <= WIDTH - 20 && y + h <= HEIGHT - 12, "{}", a.2);
             for b in &all[i + 1..] { assert!(a.1 != b.1 && (a.0.is_some() && b.0.is_some() && a.0 != b.0 || apart(&a.3, &b.3)), "{} y {}", a.2, b.2) }
             if a.0 == Some(1) { for (_, y, name, _) in BARS { assert!(apart(&a.3, &[LEFT, y, WIDE, 30]), "{} y {name}", a.2) } }
+            for (_, page, name, _, card) in FIELDS { assert!(a.0.is_some() && page.is_some() && a.0 != page || apart(&a.3, &card), "{} y {name}", a.2) }
             for (t, y) in a.0.map_or(&[][..], |p| HEADS[p]) { assert!(apart(&a.3, &[LEFT, *y, WIDE, 24]), "{} y {t}", a.2) }
         }
         let shown = |id: usize| all.iter().any(|a| a.1 == id);

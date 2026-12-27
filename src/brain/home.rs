@@ -1,5 +1,6 @@
 //! Las cosas del gato: bola de estambre, platito y cama. Aquí solo está lo que hacen, no sus ventanas.
-use super::{House, roam::{Area, FEET, Point}};
+use super::{HALF, House, roam::{Area, FEET, Point}};
+use crate::draw::Anim::{self, *};
 
 pub const RADIUS: f32 = 11.;
 /// Raciones de un plato lleno.
@@ -72,6 +73,30 @@ impl Ball {
     }
 }
 
+/// Regalos distintos: pescado, estambre, flor y juguete.
+pub const PRESENTS: usize = 4;
+
+/// Regalo de otra persona, en su cajita.
+pub struct Present {
+    /// Donde se apoya lo que hay dentro; la caja queda a su derecha.
+    pub pos: Point,
+    pub kind: usize,
+    /// 0 cerrado, 1 abierto y 2 abierto y vacío.
+    pub stage: u32,
+}
+
+impl Present {
+    /// Lo que hace el gato con él. Los dos primeros son abrir la caja.
+    pub(super) fn plays(&self) -> &'static [Anim] {
+        match self.kind {
+            0 => &[Sniff, SwatBoth, Munch, Cheer],
+            1 => &[Sniff, SwatBoth, SwatR, SwatL, SwatR, Purr, Sit],
+            2 => &[Sniff, SwatBoth, Sniff, Purr, Sit],
+            _ => &[Sniff, SwatBoth, Notice, SwatR, SwatL, SwatBoth, Cheer, Sit],
+        }
+    }
+}
+
 /// Lo que comparten todos los gatos.
 pub struct Home {
     pub ball: Option<Ball>,
@@ -79,6 +104,7 @@ pub struct Home {
     pub bowl: Option<Point>,
     pub bed: Option<Point>,
     pub house: Option<House>,
+    pub present: Option<Present>,
     pub food: usize,
     /// Sitio donde bota la bola: el monitor donde está, sin la barra de tareas.
     pub room: Area,
@@ -87,7 +113,7 @@ pub struct Home {
 }
 
 impl Home {
-    pub fn new() -> Self { Home { ball: None, bowl: None, bed: None, house: None, food: FULL, room: (0., 0., 1920., 1080.), throws: 0 } }
+    pub fn new() -> Self { Home { ball: None, bowl: None, bed: None, house: None, present: None, food: FULL, room: (0., 0., 1920., 1080.), throws: 0 } }
 
     /// Hay que refrescar a menudo: la bola se mueve.
     pub fn lively(&self) -> bool { self.ball.as_ref().is_some_and(|b| !b.resting) }
@@ -101,6 +127,14 @@ impl Home {
 
     pub fn step(&mut self, dt: f32) {
         if let Some(b) = &mut self.ball { b.step(dt, self.room) }
+    }
+
+    /// Deja un regalo en el suelo cerca de `near`, sin taparlo con la casa ni con las otras cosas.
+    pub fn deliver(&mut self, near: Point, room: Area, kind: usize) {
+        let fits = |x: f32| x - 64. >= room.0 && x + 56. <= room.2 && [self.bowl, self.bed].into_iter().flatten().all(|p| (p.0 - x).abs() > 100.)
+            && self.house.is_none_or(|h| (h.at.0 - x).abs() > HALF + 64.);
+        let x = (0..60).flat_map(|i| [1., -1.].map(|s| near.0 + s * (110. + 50. * i as f32))).find(|x| fits(*x)).unwrap_or((room.0 + room.2) / 2.);
+        self.present = Some(Present { pos: (x, room.3 - 2.), kind, stage: 0 });
     }
 
     pub(super) fn eat(&mut self) { self.food = self.food.saturating_sub(1) }
