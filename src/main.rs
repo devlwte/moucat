@@ -193,7 +193,7 @@ unsafe fn run(rescued: bool) {
             set, tray_icon: tray_icon(&set.pets[0].look), guard: None,
             // batería llena: si arranca con poca, avisa
             power: Power { plugged: false, percent: 100 }, night: false,
-            sounds: Sounds::new(), player: Player::new(),
+            sounds: Sounds::load(&std::env::current_exe().unwrap_or_default().with_file_name("assets")), player: Player::new(),
             finder: Finder::new(hwnd, WM_FILE), press: None, clicks: 0, menu_until: None,
             last_step: now, last_input: now, last_check: now, last_look: now, last_save: now,
         };

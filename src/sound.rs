@@ -1,28 +1,30 @@
 //! Sonidos de gatos reales (Joseph Sardin, CC0, bigsoundbank.com), recortados y a su tono natural.
 use crate::draw::Anim::{self, *};
-use std::{mem::size_of, ptr::null_mut, time::Instant};
+use std::{fs, mem::size_of, path::Path, ptr::null_mut, time::Instant};
 use windows_sys::Win32::Media::Audio::*;
 
 const RATE: u32 = 48000;
 const PURR_RATE: u32 = 24000;
 
-/// Muestras de un WAV mono de 16 bits, con el encabezado estándar de 44 bytes.
-fn pcm(wav: &[u8]) -> Vec<i16> {
-    wav[44..].chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect()
+/// Muestras de un WAV mono de 16 bits, con el encabezado estándar de 44 bytes. Vacío si es de otra clase: sonaría a ruido.
+fn pcm(wav: &[u8], rate: u32) -> Vec<i16> {
+    let Some((head, data)) = wav.split_at_checked(44) else { return vec![] };
+    let known = head[20..24] == [1, 0, 1, 0] && head[24..28] == rate.to_le_bytes() && head[34..36] == [16, 0] && head[36..40] == *b"data";
+    if !known { return vec![] }
+    data.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect()
 }
 
 /// `meows`: los de cada gato, para que se les distinga la voz. `last`: el último que hizo cada uno.
 pub struct Sounds { meows: [[Vec<i16>; 3]; 2], last: [usize; 2], purr: Vec<i16> }
 
 impl Sounds {
-    pub fn new() -> Self {
+    /// Los lee de la carpeta `dir`. El que falte o esté dañado no suena.
+    pub fn load(dir: &Path) -> Self {
+        let read = |name: &str, rate| fs::read(dir.join(name)).map_or(vec![], |wav| pcm(&wav, rate));
         Sounds {
-            meows: [
-                [include_bytes!("../assets/kyra_1.wav").as_slice(), include_bytes!("../assets/kyra_2.wav"), include_bytes!("../assets/kyra_3.wav")].map(pcm),
-                [include_bytes!("../assets/naty_1.wav").as_slice(), include_bytes!("../assets/naty_2.wav"), include_bytes!("../assets/naty_3.wav")].map(pcm),
-            ],
+            meows: [["kyra_1.wav", "kyra_2.wav", "kyra_3.wav"], ["naty_1.wav", "naty_2.wav", "naty_3.wav"]].map(|cat| cat.map(|name| read(name, RATE))),
             last: [0; 2],
-            purr: pcm(include_bytes!("../assets/ronroneo.wav")),
+            purr: read("ronroneo.wav", PURR_RATE),
         }
     }
 
@@ -30,7 +32,7 @@ impl Sounds {
     pub fn of(&mut self, anim: Anim, who: usize) -> Option<&[i16]> {
         if !matches!(anim, Meow | Cheer | Rest | Hungry) { return None }
         self.last[who] = (self.last[who] + 1) % 3;
-        Some(&self.meows[who][self.last[who]])
+        Some(&self.meows[who][self.last[who]][..]).filter(|pcm| !pcm.is_empty())
     }
 }
 
@@ -114,6 +116,7 @@ impl Player {
 
     /// Hay que llamarla en cada vuelta: mantiene el ronroneo a ese volumen y con 0 lo apaga poco a poco.
     pub fn purr(&mut self, sounds: &Sounds, level: f32) {
+        if sounds.purr.is_empty() { return }
         if level > 0. { self.open() }
         let Some(s) = &mut self.purr else { return };
         for (hdr, data) in &mut s.chunks {
@@ -156,15 +159,25 @@ impl Player {
 mod tests {
     use super::*;
 
+    fn real() -> Sounds { Sounds::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("assets")) }
+
+    #[test]
+    fn missing_or_broken_files_stay_silent() {
+        let mut none = Sounds::load(Path::new("no existe"));
+        assert!((0..4).all(|_| none.of(Meow, 0).is_none()));
+        let mut player = Player::new();
+        player.purr(&none, 1.);
+        assert!(!player.purring());
+        let wav = fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/kyra_1.wav")).unwrap();
+        assert!(!pcm(&wav, RATE).is_empty());
+        for bad in [&wav[..20], &wav[..44], b"", &[0; 100]] { assert!(pcm(bad, RATE).is_empty()) }
+        assert!(pcm(&wav, PURR_RATE).is_empty());
+    }
+
     /// Volumen contenido, sin silencio, cortes bruscos ni graves que un altavoz pequeño no aguanta.
     #[test]
     fn sounds_are_soft_and_short() {
-        for (w, rate) in [(include_bytes!("../assets/kyra_1.wav").as_slice(), RATE), (include_bytes!("../assets/kyra_2.wav"), RATE), (include_bytes!("../assets/kyra_3.wav"), RATE),
-            (include_bytes!("../assets/naty_1.wav"), RATE), (include_bytes!("../assets/naty_2.wav"), RATE), (include_bytes!("../assets/naty_3.wav"), RATE), (include_bytes!("../assets/ronroneo.wav"), PURR_RATE)] {
-            // PCM, mono, 16 bits, datos en el byte 44
-            assert_eq!((&w[20..24], &w[24..28], w[34], &w[36..40]), (&[1, 0, 1, 0][..], &rate.to_le_bytes()[..], 16, &b"data"[..]));
-        }
-        let s = Sounds::new();
+        let s = real();
         for (pcm, rate) in s.meows.iter().flatten().map(|m| (m, RATE)).chain([(&s.purr, PURR_RATE)]) {
             let v: Vec<f32> = pcm.iter().map(|&x| x as f32 / 32768.).collect();
             let rms = |v: &[f32]| (v.iter().map(|x| x * x).sum::<f32>() / v.len() as f32).sqrt();
@@ -179,7 +192,7 @@ mod tests {
 
     #[test]
     fn each_cat_has_its_voice() {
-        let mut s = Sounds::new();
+        let mut s = real();
         let mut heard = std::collections::HashSet::new();
         for who in [0, 1] {
             let three: Vec<Vec<i16>> = (0..4).map(|_| s.of(Meow, who).unwrap().to_vec()).collect();
@@ -193,7 +206,7 @@ mod tests {
     /// Entra y sale poco a poco, da la vuelta sin saltos y acaba en silencio.
     #[test]
     fn the_purr_never_clicks() {
-        let s = Sounds::new();
+        let s = real();
         let steepest = |v: &[i16]| v.windows(2).map(|w| (w[1] as i32 - w[0] as i32).abs()).max().unwrap();
         let (mut at, mut gain, mut all) = (0, 0., vec![]);
         for level in [1., 0.] {

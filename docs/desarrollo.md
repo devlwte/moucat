@@ -22,13 +22,14 @@ Cómo está hecho Moucat y qué conviene saber antes de cambiarlo.
 | `src/skins.rs` | Datos de aspectos, accesorios y collares |
 | `src/panel.rs` | Ventana de personalización, en su propio hilo |
 | `src/settings.rs` | Ajustes y su archivo `.ini` |
-| `src/sound.rs` | Sonidos incrustados y reproducción |
+| `src/sound.rs` | Lectura de los sonidos y reproducción |
 | `src/volume.rs` | Avisos de cambio de volumen y de dispositivo de audio |
 | `src/trash.rs` | Aviso de elementos nuevos en la papelera |
 | `src/files.rs` | Detección de archivos bajo el puntero y del menú contextual |
 | `src/guard.rs` | Proceso guardián que devuelve el puntero si el programa falla |
 | `build.rs` | Incrusta el icono y los datos del programa en el ejecutable |
-| `assets/` | Los siete WAV y el icono que se incrustan en el ejecutable |
+| `assets/` | El icono, que se incrusta en el ejecutable, y los siete WAV, que van en una carpeta `assets` a su lado |
+| `instalador/` | Instalador NSIS, sus imágenes y `compilar.ps1`, que prueba, compila y lo crea |
 
 ## Pruebas
 
@@ -69,6 +70,11 @@ cortados por el borde o aspectos repetidos.
 
 - El sonido usa `waveOut` abierto de forma continua: abrirlo en cada clic retrasa unos 400 ms. Son dos salidas para los
   maullidos y otra para el ronroneo, para que un sonido nunca corte a otro: cortarlo en seco chasquea.
+- Los WAV se leen de `assets`, junto al ejecutable, una vez al abrir. Si falta uno o no tiene el formato esperado, el gato
+  sigue funcionando sin ese sonido.
+- El instalador es por usuario, en `%LOCALAPPDATA%\Programs\Moucat`, porque los ajustes se guardan junto al programa y ahí
+  se puede escribir sin permisos. Cierra el gato con `WM_CLOSE`, nunca a la fuerza, para que devuelva el puntero. El
+  desinstalador borra solo los archivos que puso.
 - Las grabaciones van a su tono natural: agudizarlas las hace sonar falsas. Cada gato tiene tres maullidos que se turnan, y
   maúlla al saludar, al acariciarlo, celebrar, invitar a descansar, pedir comida, cambiar el volumen y a ratos porque sí. También con cada clic a su
   alcance. Los golpes de sus juegos, el mareo y el despertar van en silencio.

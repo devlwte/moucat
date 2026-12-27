@@ -4,7 +4,7 @@
 
 Moucat es un gato que vive en tu escritorio de Windows y acompaña al puntero. Maúlla cuando haces clic, golpea un teclado mientras escribes, baila con la música y se duerme si dejas el equipo quieto. Puedes tener uno o dos, ponerles nombre y armarles una casa.
 
-Es un solo archivo de menos de 2 MB. No se instala ni se conecta a internet.
+Ocupa unos 2 MB y no se conecta a internet.
 
 **[Descargar la última versión](https://github.com/devlwte/moucat/releases/latest)**
 
@@ -12,19 +12,22 @@ Es un solo archivo de menos de 2 MB. No se instala ni se conecta a internet.
 
 ## Cómo empezar
 
-1. Descarga `moucat.exe` y guárdalo en una carpeta propia, por ejemplo `Documentos\Moucat`. Tus ajustes quedarán al lado, en `moucat.ini`.
-2. Ábrelo con doble clic. El gato aparece junto al puntero y su cara sale en la bandeja, al lado del reloj.
-3. Haz clic izquierdo en esa cara para personalizarlo, o clic derecho para ver el menú.
+1. Descarga `Moucat-Setup-1.1.0.exe` y ábrelo.
+2. Elige si quieres un acceso directo en el escritorio y que el gato aparezca al iniciar Windows. No hacen falta permisos de administrador.
+3. Pulsa **Terminar**. El gato aparece junto al puntero y su cara sale en la bandeja, al lado del reloj.
+4. Haz clic izquierdo en esa cara para personalizarlo, o clic derecho para ver el menú.
 
-La primera vez, Windows puede mostrar «Windows protegió su PC», porque el programa no lleva un certificado de pago. Si lo descargaste de esta página, pulsa **Más información** y luego **Ejecutar de todas formas**. En la página de descarga está la huella SHA-256 para comprobar el archivo:
+![Instalador de Moucat](capturas/instalador.png)
+
+Windows puede mostrar «Windows protegió su PC», porque el instalador no lleva un certificado de pago. Si lo descargaste de esta página, pulsa **Más información** y luego **Ejecutar de todas formas**. En la página de descarga está la huella SHA-256 para comprobar el archivo:
 
 ```powershell
-Get-FileHash .\moucat.exe
+Get-FileHash .\Moucat-Setup-1.1.0.exe
 ```
 
-Para que arranque con Windows, pulsa `Win + R`, escribe `shell:startup` y pon en esa carpeta un acceso directo a `moucat.exe`.
+Para actualizar, abre el instalador nuevo: cierra el gato, cambia el programa y conserva tus ajustes. Si usabas la versión 1.0.0, que no se instalaba, cierra el gato y copia tu `moucat.ini` a `%LOCALAPPDATA%\Programs\Moucat`.
 
-Para cerrarlo, haz clic derecho en su icono de la bandeja y elige **Cerrar Moucat**. Para quitarlo del equipo, ciérralo y borra la carpeta.
+Para cerrarlo, haz clic derecho en su icono de la bandeja y elige **Cerrar Moucat**. Para quitarlo del equipo, desinstálalo desde **Configuración > Aplicaciones**. Al final te pregunta si también quieres borrar los ajustes de tus gatos.
 
 Probado en Windows 11 de 64 bits.
 
@@ -105,7 +108,9 @@ Medido durante 5 minutos con dos gatos en tamaño grande, el plato y la cama: 5,
 
 **No se sube a una ventana.** Necesita que la ventana tenga barra de título y espacio encima. En las maximizadas no cabe.
 
-**Perdí mis ajustes al mover el programa.** Lleva también `moucat.ini` a la carpeta nueva.
+**¿Dónde están mis ajustes?** En `moucat.ini`, dentro de `%LOCALAPPDATA%\Programs\Moucat`. Copia ese archivo si cambias de equipo.
+
+**El gato no suena.** Los sonidos están en la carpeta `assets`, junto al programa. Si falta alguno, vuelve a pasar el instalador.
 
 **Lo quiero en otra pantalla o con otra escala.** El tamaño se calcula con la escala del monitor principal. Con varios monitores o con más de 100 % de escala todavía no se ha probado; si algo se ve mal, cuéntalo en [Issues](https://github.com/devlwte/moucat/issues).
 
@@ -118,7 +123,15 @@ cargo test --release
 cargo build --release
 ```
 
-El programa queda en `target\release\moucat.exe`. En [docs/desarrollo.md](docs/desarrollo.md) se explica cómo está hecho.
+El programa queda en `target\release\moucat.exe`. Para que suene, copia los WAV de `assets` a `target\release\assets`.
+
+El instalador se hace con [NSIS 3](https://nsis.sourceforge.io) y queda en `target\instalador`:
+
+```powershell
+.\instalador\compilar.ps1
+```
+
+En [docs/desarrollo.md](docs/desarrollo.md) se explica cómo está hecho.
 
 ## Créditos y licencia
 
