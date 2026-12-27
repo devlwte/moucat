@@ -90,6 +90,8 @@ Para decorarla, pulsa **Armar casa**, arrastra las piezas del catálogo a los hu
 
 En la pestaña **Mundo** puedes juntarte con la gente de tu misma red. Cada persona conserva su gato, y los gatos se visitan: si el tuyo sale por la derecha de tu pantalla, entra por la izquierda de la otra, a la misma altura y con su nombre encima.
 
+![Pestaña Mundo](capturas/ventana-mundo.png)
+
 1. Enciende **Mundo de tu red**. Si Windows pregunta, permite el acceso en redes privadas. Eso crea tu mundo y te hace su padre.
 2. Dale el código a quien quieras invitar. Esa persona enciende su mundo y lo escribe en **Código**.
 3. Coloca a cada quien donde está de verdad: elige a la persona y luego un hueco de la cuadrícula. Así cada gato sale por el lado correcto.
